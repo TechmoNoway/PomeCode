@@ -4,14 +4,30 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'simulator_viewer.dart';
+
 const accent = Color(0xffdef680);
 const muted = Color(0xffaab3a9);
 const border = Color(0xff303632);
 
-void main() => runApp(const PomeCode());
+void main(List<String> args) {
+  runApp(
+    args.length == 3 &&
+            args.first == '--simulator-window' &&
+            args[1].startsWith('--device=')
+        ? PomeCode(
+            simulatorDevice: args[1].substring('--device='.length),
+            simulatorTitle: args[2],
+          )
+        : const PomeCode(),
+  );
+}
 
 class PomeCode extends StatelessWidget {
-  const PomeCode({super.key});
+  const PomeCode({super.key, this.simulatorDevice, this.simulatorTitle});
+
+  final String? simulatorDevice;
+  final String? simulatorTitle;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -30,7 +46,12 @@ class PomeCode extends StatelessWidget {
         border: OutlineInputBorder(),
       ),
     ),
-    home: const Workspace(),
+    home: simulatorDevice == null
+        ? const Workspace()
+        : SimulatorViewer(
+            device: simulatorDevice!,
+            title: simulatorTitle ?? 'iPhone Simulator',
+          ),
   );
 }
 
@@ -52,6 +73,8 @@ class _WorkspaceState extends State<Workspace> {
   final _logs = <String>[];
   List<Device> _devices = [];
   String? _device;
+  String? _lastRunDevice;
+  String? _lastRunDeviceName;
   String _vm = 'macOS VM';
   String _vmState = 'Unknown';
   String _status = 'Ready';
@@ -75,16 +98,7 @@ class _WorkspaceState extends State<Workspace> {
     super.dispose();
   }
 
-  File _cli() {
-    final dir = File(Platform.resolvedExecutable).parent;
-    final file = File(
-      Platform.environment['POMECODE_CLI'] ?? '${dir.path}\\pome.exe',
-    ).absolute;
-    if (!file.existsSync()) {
-      throw StateError('PomeCode CLI missing at ${file.path}');
-    }
-    return file;
-  }
+  File _cli() => locatePomeCLI();
 
   Future<void> _refreshVM() async {
     try {
@@ -281,9 +295,31 @@ class _WorkspaceState extends State<Workspace> {
       (output) {
         final result = jsonDecode(output) as Map<String, dynamic>;
         final device = result['device'] as Map<String, dynamic>;
+        _lastRunDevice = device['udid'] as String?;
+        _lastRunDeviceName = device['name'] as String?;
         return 'Opened ${result['bundleId']} on ${device['name']}.';
       },
     );
+  }
+
+  Future<void> _openSimulatorWindow() async {
+    final device = _device ?? _lastRunDevice ?? '';
+    final name = _devices
+        .where((candidate) => candidate.id == device)
+        .firstOrNull
+        ?.name;
+    final title = name ?? (_device == null ? _lastRunDeviceName : null);
+    try {
+      final executable = File(Platform.resolvedExecutable);
+      await Process.start(
+        executable.path,
+        ['--simulator-window', '--device=$device', title ?? 'iPhone Simulator'],
+        workingDirectory: executable.parent.path,
+        mode: ProcessStartMode.detached,
+      );
+    } on ProcessException catch (error) {
+      if (mounted) _error('Could not open Simulator window: ${error.message}');
+    }
   }
 
   Widget _panel(Widget child) => Container(
@@ -380,6 +416,12 @@ class _WorkspaceState extends State<Workspace> {
           onPressed: _busy ? null : _run,
           icon: const Icon(Icons.play_arrow_rounded),
           label: const Text('Run on iPhone'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _openSimulatorWindow,
+          icon: const Icon(Icons.phone_iphone, size: 18),
+          label: const Text('Open Simulator Window'),
         ),
         const SizedBox(height: 8),
         OutlinedButton.icon(
@@ -500,8 +542,8 @@ class _WorkspaceState extends State<Workspace> {
                 color: _vmState == 'running' ? accent : muted,
               ),
               const SizedBox(width: 8),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 240),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 240),
                 child: Text(
                   '$_vm · $_vmState',
                   overflow: TextOverflow.ellipsis,

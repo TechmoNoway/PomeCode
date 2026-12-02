@@ -20,6 +20,7 @@ Usage: pome [global options] <command>
   vm status | start | stop          Manage an existing Reims VM
   xcode                             Open Xcode in macOS
   devices                           List available iPhone simulators as JSON
+  stream [--device UDID] [--input]  Stream a booted Simulator as framed JPEG
   run [options]                     Sync, build and run an iOS app
 
 Global options go before the command. Run 'pome run --help' for project options.
@@ -102,6 +103,9 @@ func execute(ctx context.Context, args []string, out, log io.Writer) error {
 
 	if args[0] == "run" {
 		return app.run(ctx, args[1:])
+	}
+	if args[0] == "stream" {
+		return app.stream(ctx, args[1:])
 	}
 	if len(args) != 1 && args[0] != "vm" {
 		return fmt.Errorf("unexpected arguments for %q", args[0])

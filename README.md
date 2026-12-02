@@ -1,12 +1,30 @@
 # PomeCode
 
-PomeCode is a Windows desktop app and CLI for building and running iOS projects on an existing macOS VM managed by QEMU and Reims. The Simulator stays in the macOS desktop displayed by QEMU.
+PomeCode is a Windows desktop app and CLI for building and running iOS projects on an existing macOS VM managed by QEMU and Reims. Apple Simulator runs inside macOS, and PomeCode can show its live view in a separate Windows window.
 
 ## Windows desktop app
 
 With Flutter and the Visual Studio Desktop development with C++ workload installed on Windows, run `.\build-desktop.ps1` from PowerShell. Open `PomeCode.exe` from `desktop\build\windows\x64\runner\Release`. Keep the release folder together so Flutter can load its engine and data. The script copies the Go CLI and, if needed, the local `pome.json` alongside the app.
 
 Choose a project folder, pick Flutter or Xcode, and refresh the iPhone simulator list. Use **Run on iPhone** to build and launch, or **Open Xcode** to use the IDE in the VM. Progress and build logs are available in the app. Sign in to the macOS desktop in QEMU if prompted.
+
+## Live Simulator window
+
+Install version 2 of **Pome Simulator Capture** on the macOS guest using `tools/simulator-capture/build.sh` as shown below. If upgrading, keep the previous bundle as a backup and place the new bundle at `~/Applications/Pome Simulator Capture.app`. If macOS keeps rejecting screen recording after an upgrade, remove the previous helper entry in **Screen & System Audio Recording** and add the newly built app from `~/Applications`.
+
+With macOS signed in and the iPhone Simulator window open, select the iPhone in PomeCode and click **Open Simulator Window**. The viewer streams JPEG frames from ScreenCaptureKit over PomeCode's existing SSH connection. Resize the window to fit and use **Reconnect** after a disconnect.
+
+To enable controls, build the input helper on the macOS guest:
+
+```sh
+sh tools/simulator-capture/build.sh "$HOME/Applications/Pome Simulator Input.app" input
+```
+
+The input helper uses Xcode's SimulatorKit APIs and is versioned separately from screen capture. Version 2 connects to the selected Simulator device and uses the existing Screen Recording approval for the live view.
+
+Open the viewer and wait for **Input ready**. Click the iPhone display to tap and focus the keyboard, and drag with the primary mouse button to swipe. The keyboard forwards printable ASCII and editing keys using the Simulator's hardware keyboard. If you change the Simulator's orientation or size in macOS, click **Reconnect** to align the input area again. The live image remains available when controls cannot connect.
+
+The viewer uses `pome stream --input --device UDID`. Standard output carries a four-byte big-endian length followed by each JPEG frame. A zero length is a heartbeat. Input travels in the opposite direction through standard input as newline-delimited JSON events. Diagnostics go to standard error. For read-only streaming, omit `--input`.
 
 ## Build
 
@@ -68,3 +86,19 @@ PomeCode built and launched a SwiftUI app from Windows on a Reims VM using macOS
 On the same VM, Flutter 3.50.1 built and launched a sample app from the CLI. The Windows desktop app then rebuilt the sample from edited Windows source, launched it on iPhone 17, and displayed its updated text after a read and write through the `shared_preferences` iOS plugin. The desktop **Open Xcode** action also succeeded.
 
 The CLI also built and launched a test copy of `math-app` (Numi, `com.numi.egg`) on iPhone 17. The test used CocoaPods 1.16.2 for `flutter_tts` and ran the project's Dart code generation before uploading the source.
+
+## Simulator capture probe
+
+On the macOS guest, build the helper with Xcode and open the iPhone Simulator window you want to test.
+
+```sh
+helper="$HOME/Applications/Pome Simulator Capture.app"
+sh tools/simulator-capture/build.sh "$helper"
+capture=$(mktemp -d)
+open -n -W -a "$helper" --args "$capture" 'iPhone 17' 20
+cat "$capture/status.txt"
+```
+
+If the helper reports `permission-required`, grant **Pome Simulator Capture** access under **Privacy & Security → Screen & System Audio Recording**. Repeat the last three commands with the same app bundle. The probe saves PNG frames for the matching Simulator window into the capture directory.
+
+Verified on the Sequoia 15.8.3 x86-64 Reims VM with Xcode 26.3. ScreenCaptureKit captured the iPhone 17 window at 506 × 1080 and produced 12 complete frames over a 35-second test. The frames transferred to Windows showed Numi, the transition to Settings, and Numi again while Xcode covered 48% of the Simulator window. PNG snapshots are limited to two per second in this probe.
