@@ -1,0 +1,232 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func (app cli) run(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("run", flag.ContinueOnError)
+	flags.SetOutput(app.log)
+	source := flags.String("source", ".", "local project root to upload")
+	project := flags.String("project", "", ".xcodeproj path relative to --source")
+	workspace := flags.String("workspace", "", ".xcworkspace path relative to --source")
+	scheme := flags.String("scheme", "", "shared Xcode scheme")
+	device := flags.String("device", "", "iPhone simulator UDID or unique name")
+	appBundle := flags.String("app", "", "built .app directory name, if the build produces multiple apps")
+	flutter := flags.Bool("flutter", false, "build a Flutter iOS app using Flutter in macOS")
+	bootTimeout := flags.Duration("boot-timeout", 8*time.Minute, "maximum time to wait for the iPhone Simulator")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
+		return errors.New("usage: pome run [options] (see 'pome run --help')")
+	}
+	if *bootTimeout < time.Second || *bootTimeout%time.Second != 0 {
+		return errors.New("--boot-timeout must be a positive whole number of seconds")
+	}
+	if err := app.checkSSH(); err != nil {
+		return err
+	}
+	root, err := filepath.Abs(*source)
+	if err != nil {
+		return err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("open source root: %w", err)
+	}
+	if *appBundle != "" && (strings.ContainsAny(*appBundle, "/\\") || !strings.HasSuffix(*appBundle, ".app") || *appBundle == ".app") {
+		return errors.New("--app must be a .app directory name")
+	}
+	kind := "xcode"
+	targetFlag, targetPath := "", ""
+	if *flutter {
+		kind = "flutter"
+		if *project != "" || *workspace != "" || *scheme != "" {
+			return errors.New("--flutter cannot be combined with --project, --workspace or --scheme")
+		}
+		if _, err := os.Stat(filepath.Join(root, "pubspec.yaml")); err != nil {
+			return fmt.Errorf("find Flutter pubspec.yaml: %w", err)
+		}
+	} else {
+		if (*project == "") == (*workspace == "") || strings.TrimSpace(*scheme) == "" {
+			return errors.New("supply --scheme and exactly one of --project or --workspace (or use --flutter)")
+		}
+		targetFlag, targetPath = "-project", *project
+		if *workspace != "" {
+			targetFlag, targetPath = "-workspace", *workspace
+		}
+		targetPath, err = xcodeTarget(root, targetFlag, targetPath)
+		if err != nil {
+			return err
+		}
+	}
+
+	app.progress("pack", "Packing project source")
+	archive, err := os.CreateTemp("", "pome-source-*.tar.gz")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		archive.Close()
+		os.Remove(archive.Name())
+	}()
+	if err := packSource(ctx, archive, root, *flutter); err != nil {
+		return fmt.Errorf("pack project: %w", err)
+	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err := app.ready(ctx); err != nil {
+		return err
+	}
+	devices, err := app.devices(ctx)
+	if err != nil {
+		return err
+	}
+	chosen, err := selectDevice(devices, *device)
+	if err != nil {
+		return err
+	}
+	flutterPath := app.Flutter
+	if flutterPath == "" {
+		flutterPath = "flutter"
+	}
+	var result bytes.Buffer
+	log := guestLog{app: app, stage: "upload"}
+	app.progress("upload", fmt.Sprintf("Sending project source for %s (%s)", chosen.Name, chosen.UDID))
+	err = app.ssh(ctx, archive, &result, &log, "/bin/sh", "-c", guestRun, "pome",
+		kind, targetFlag, targetPath, *scheme, chosen.UDID, *appBundle, flutterPath,
+		strconv.FormatInt(int64(*bootTimeout/time.Second), 10))
+	if err := errors.Join(err, log.flush()); err != nil {
+		return fmt.Errorf("%s on %s: %w (see guest log above)", guestStages[log.stage], chosen.Name, err)
+	}
+	bundleID := strings.TrimSpace(result.String())
+	if bundleID == "" || strings.ContainsAny(bundleID, " \r\n\t") {
+		return errors.New("guest did not return a single app bundle identifier")
+	}
+	chosen.State = "Booted"
+	return json.NewEncoder(app.out).Encode(struct {
+		Device simulator `json:"device"`
+		App    string    `json:"bundleId"`
+	}{chosen, bundleID})
+}
+
+func xcodeTarget(root, flagName, target string) (string, error) {
+	target = filepath.Clean(target)
+	extension := ".xcodeproj"
+	if flagName == "-workspace" {
+		extension = ".xcworkspace"
+	}
+	if !filepath.IsLocal(target) || !strings.HasSuffix(target, extension) {
+		return "", fmt.Errorf("%s must be a relative %s path inside --source", flagName, extension)
+	}
+	full := filepath.Join(root, target)
+	resolved, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return "", fmt.Errorf("find Xcode target: %w", err)
+	}
+	if relative, err := filepath.Rel(root, resolved); err != nil || !filepath.IsLocal(relative) {
+		return "", errors.New("Xcode target resolves outside --source")
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("Xcode target must be a directory")
+	}
+	return filepath.ToSlash(target), nil
+}
+
+func packSource(ctx context.Context, destination io.Writer, root string, flutter bool) error {
+	compressed := gzip.NewWriter(destination)
+	archive := tar.NewWriter(compressed)
+	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if path == root {
+			if !entry.IsDir() {
+				return errors.New("--source must be a directory")
+			}
+			return nil
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(relative)
+		if entry.Name() == ".git" || entry.Name() == "xcuserdata" ||
+			(flutter && (name == ".dart_tool" || name == "build" || name == "ios/Pods" ||
+				name == "ios/.symlinks" || name == "ios/Flutter/ephemeral" || name == ".flutter-plugins-dependencies")) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		link := ""
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			link, err = os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if filepath.IsAbs(link) || filepath.VolumeName(link) != "" {
+				return fmt.Errorf("source symlink %q points outside --source", name)
+			}
+			resolved, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				return fmt.Errorf("resolve source symlink %q: %w", name, err)
+			}
+			relativeTarget, err := filepath.Rel(root, resolved)
+			if err != nil || !filepath.IsLocal(relativeTarget) {
+				return fmt.Errorf("source symlink %q points outside --source", name)
+			}
+			link, err = filepath.Rel(filepath.Dir(path), resolved)
+			if err != nil {
+				return err
+			}
+			link = filepath.ToSlash(link)
+		case !info.Mode().IsRegular() && !info.IsDir():
+			return fmt.Errorf("unsupported source entry %q (%s)", name, info.Mode())
+		}
+		header, err := tar.FileInfoHeader(info, link)
+		if err != nil {
+			return err
+		}
+		header.Name = name
+		if err := archive.WriteHeader(header); err != nil || !info.Mode().IsRegular() {
+			return err
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		_, err = io.Copy(archive, file)
+		return err
+	})
+	return errors.Join(walkErr, archive.Close(), compressed.Close())
+}
