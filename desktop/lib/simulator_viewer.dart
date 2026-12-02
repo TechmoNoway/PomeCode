@@ -65,6 +65,40 @@ Stream<Uint8List> simulatorFrames(Stream<List<int>> bytes) async* {
   }
 }
 
+Stream<T> newestFrames<T extends Object>(Stream<T> frames) {
+  late final StreamController<T> output;
+  late final StreamSubscription<T> source;
+  T? pending;
+  var ended = false;
+  output = StreamController<T>(
+    sync: true,
+    onListen: () {
+      source = frames.listen(
+        (frame) {
+          if (output.isPaused) {
+            pending = frame;
+          } else {
+            output.add(frame);
+          }
+        },
+        onError: output.addError,
+        onDone: () {
+          ended = true;
+          if (pending == null) unawaited(output.close());
+        },
+      );
+    },
+    onResume: () {
+      final frame = pending;
+      pending = null;
+      if (frame != null) output.add(frame);
+      if (ended) unawaited(output.close());
+    },
+    onCancel: () => source.cancel(),
+  );
+  return output.stream;
+}
+
 class SimulatorViewer extends StatefulWidget {
   const SimulatorViewer({super.key, required this.device, required this.title});
 
@@ -75,24 +109,41 @@ class SimulatorViewer extends StatefulWidget {
   State<SimulatorViewer> createState() => _SimulatorViewerState();
 }
 
-class _SimulatorViewerState extends State<SimulatorViewer> {
+class _SimulatorViewerState extends State<SimulatorViewer>
+    with WidgetsBindingObserver {
+  static const _video = MethodChannel('pomecode/simulator_video');
+  static const _windowsInput = MethodChannel('pomecode/simulator_input');
   final _keyboard = FocusNode(debugLabel: 'Simulator keyboard');
-  final _text = TextEditingController();
   Process? _process;
   ui.Image? _image;
+  Size? _frameSize;
+  int? _texture;
+  int? _decoderSession;
+  String _codec = 'h264';
   int _connection = 0;
+  int _frameRate = 30;
   String _status = 'Connecting…';
   String _inputStatus = 'Connecting controls…';
   bool _live = false;
   Uint8List? _reference;
   Rect? _inputArea;
+  (Size, Rect)? _lastInputArea;
+  bool _inputConnected = false;
   bool _aligning = false;
+  Timer? _alignmentRetry;
+  int _alignmentAttempts = 0;
   int? _pointer;
 
   @override
   void initState() {
     super.initState();
-    _text.addListener(_forwardText);
+    WidgetsBinding.instance.addObserver(this);
+    _windowsInput.setMethodCallHandler((call) async {
+      if (call.method == 'text' && call.arguments is String) {
+        _forwardText(call.arguments as String);
+      }
+    });
+    _keyboard.addListener(_releaseOnFocusLoss);
     unawaited(_connect());
   }
 
@@ -108,28 +159,69 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
 
   Future<void> _connect() async {
     final connection = ++_connection;
+    final codec = _codec;
+    final fps = _frameRate;
     final previous = _process;
+    _releasePointer();
     _process = null;
     if (previous != null) unawaited(_disconnect(previous));
+    final oldDecoder = _decoderSession;
+    _decoderSession = null;
+    _texture = null;
+    final oldImage = _image;
+    _image = null;
+    _alignmentRetry?.cancel();
+    _alignmentAttempts = 0;
     _pointer = null;
-    _keyboard.unfocus();
     setState(() {
       _status = 'Connecting…';
       _live = false;
+      _frameSize = null;
       _reference = null;
       _inputArea = null;
+      _inputConnected = false;
       _aligning = false;
       _inputStatus = 'Connecting controls…';
     });
+    oldImage?.dispose();
 
+    int? decoder;
     try {
+      if (oldDecoder != null) await _closeDecoder(oldDecoder);
+      if (!_current(connection)) return;
+      if (codec == 'h264') {
+        final surface = await _video.invokeListMethod<int>('open', fps);
+        if (surface == null) throw StateError('Could not open H.264 decoder.');
+        decoder = surface[0];
+        if (!_current(connection)) return;
+        _decoderSession = decoder;
+        _texture = surface[1];
+      }
       final cli = locatePomeCLI();
       final process = await Process.start(cli.path, [
         'stream',
         '--input',
+        '--fps',
+        '$fps',
+        '--codec',
+        codec,
         if (widget.device.isNotEmpty) ...['--device', widget.device],
       ], workingDirectory: cli.parent.path);
       if (_current(connection)) _process = process;
+      unawaited(
+        process.stdin.done.then<void>(
+          (_) {},
+          onError: (Object _) {
+            if (!_current(connection)) return;
+            setState(() {
+              _inputConnected = false;
+              _inputStatus = 'Controls disconnected · Reconnect';
+            });
+            _pointer = null;
+            unawaited(_disconnect(process));
+          },
+        ),
+      );
       var diagnostic = '';
       final log = process.stderr
           .transform(const Utf8Decoder(allowMalformed: true))
@@ -138,6 +230,10 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
             final message = line.trim();
             const inputPrefix = '@pome-input ';
             const referencePrefix = '@pome-input-reference ';
+            if (message == '@pome-input-reference-failed') {
+              if (_current(connection)) _retryAlignment();
+              return;
+            }
             if (message.startsWith(referencePrefix)) {
               if (!_current(connection)) return;
               _reference = base64Decode(
@@ -150,12 +246,14 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
               if (!_current(connection)) return;
               final status = message.substring(inputPrefix.length);
               setState(() {
-                _inputStatus = status == 'Input ready'
-                    ? 'Aligning iPhone screen…'
+                _inputConnected = status == 'Input ready';
+                _inputStatus = _inputConnected
+                    ? (_inputArea == null ? 'Aligning iPhone screen…' : status)
                     : status;
                 if (status != 'Input ready') _inputArea = null;
               });
               if (status != 'Input ready') {
+                _alignmentRetry?.cancel();
                 _pointer = null;
                 _keyboard.unfocus();
               }
@@ -171,27 +269,44 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
         if (!_current(connection)) {
           unawaited(_disconnect(process));
         }
-        await for (final jpeg in simulatorFrames(process.stdout)) {
+        final packets = simulatorFrames(process.stdout);
+        // H.264 frames may reference previous frames. Feed every access unit.
+        await for (final packet
+            in codec == 'h264' ? packets : newestFrames(packets)) {
           if (!_current(connection)) break;
-          final codec = await ui.instantiateImageCodec(jpeg);
+          if (decoder != null) {
+            final size = await _video.invokeListMethod<int>('push', [
+              decoder,
+              packet,
+            ]);
+            if (!_current(connection)) break;
+            if (size != null) {
+              _showFrame(
+                connection,
+                Size(size[0].toDouble(), size[1].toDouble()),
+              );
+            }
+            continue;
+          }
+          final imageCodec = await ui.instantiateImageCodec(packet);
           final ui.Image image;
           try {
-            image = (await codec.getNextFrame()).image;
+            image = (await imageCodec.getNextFrame()).image;
           } finally {
-            codec.dispose();
+            imageCodec.dispose();
           }
           if (!_current(connection)) {
             image.dispose();
             break;
           }
           final previousImage = _image;
-          setState(() {
-            _image = image;
-            _live = true;
-            _status = 'Live · ${image.width} × ${image.height}';
-          });
+          _image = image;
+          _showFrame(
+            connection,
+            Size(image.width.toDouble(), image.height.toDouble()),
+            repaint: true,
+          );
           previousImage?.dispose();
-          if (_reference != null) unawaited(_alignScreen(connection));
         }
       } finally {
         await _disconnect(process);
@@ -199,6 +314,11 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
       }
       final exitCode = await process.exitCode;
       if (!_current(connection)) return;
+      if (codec == 'h264' && diagnostic.contains('or newer for H.264')) {
+        _codec = 'jpeg';
+        unawaited(_connect());
+        return;
+      }
       setState(() {
         _live = false;
         _status = exitCode != 0 && diagnostic.isNotEmpty
@@ -207,21 +327,72 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
       });
     } catch (error) {
       if (!_current(connection)) return;
+      if (codec == 'h264' && error is PlatformException) {
+        _codec = 'jpeg';
+        unawaited(_connect());
+        return;
+      }
       setState(() {
         _live = false;
         _status = 'Simulator stream disconnected · $error';
       });
     } finally {
-      if (_current(connection)) _process = null;
+      if (_current(connection)) {
+        _process = null;
+        _decoderSession = null;
+        _texture = null;
+      }
+      if (decoder != null) await _closeDecoder(decoder);
     }
+  }
+
+  static Future<void> _closeDecoder(int decoder) async {
+    await _video.invokeMethod<void>('close', [decoder]);
+  }
+
+  void _showFrame(int connection, Size size, {bool repaint = false}) {
+    if (repaint || !_live || size != _frameSize) {
+      setState(() {
+        if (size != _frameSize) {
+          _releasePointer();
+          final previous = _lastInputArea;
+          _inputArea = previous?.$1 == size ? previous?.$2 : null;
+          if (_inputConnected) {
+            _inputStatus = _inputArea == null
+                ? 'Aligning iPhone screen…'
+                : 'Input ready';
+            _retryAlignment();
+          }
+        }
+        _frameSize = size;
+        _live = true;
+        _status = 'Live · ${size.width.toInt()} × ${size.height.toInt()}';
+      });
+    }
+    if (_reference != null) unawaited(_alignScreen(connection));
+  }
+
+  Future<ui.Image?> _windowImage() async {
+    final decoder = _decoderSession;
+    if (decoder == null) return _image?.clone();
+    final snapshot = await _video.invokeListMethod<Object>('snapshot', [
+      decoder,
+    ]);
+    if (snapshot == null) return null;
+    final result = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      snapshot[2] as Uint8List,
+      snapshot[0] as int,
+      snapshot[1] as int,
+      ui.PixelFormat.rgba8888,
+      result.complete,
+    );
+    return result.future;
   }
 
   Future<void> _alignScreen(int connection) async {
     final reference = _reference;
-    if (!_current(connection) ||
-        _aligning ||
-        reference == null ||
-        _image == null) {
+    if (!_current(connection) || _aligning || reference == null || !_live) {
       return;
     }
     _reference = null;
@@ -240,7 +411,8 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
         attempt < 3 && _current(connection) && _live;
         attempt++
       ) {
-        final window = _image!.clone();
+        final window = await _windowImage();
+        if (window == null) break;
         try {
           area = await findSimulatorScreen(window, screen);
         } finally {
@@ -254,17 +426,49 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
     } finally {
       screen?.dispose();
     }
-    if (!_current(connection) || !_live) return;
+    if (!_current(connection) || !_live || !_inputConnected) return;
     setState(() {
       _aligning = false;
-      _inputArea = area;
-      _inputStatus = area == null
-          ? 'Could not align the iPhone screen. Reconnect to retry.'
+      if (area != null) {
+        _inputArea = area;
+        _lastInputArea = (_frameSize!, area);
+      }
+      _inputStatus = _inputArea == null
+          ? 'Aligning iPhone screen…'
           : 'Input ready';
+    });
+    if (_inputArea == null) _retryAlignment();
+  }
+
+  bool get _canControl => _live && _inputConnected;
+
+  void _retryAlignment() {
+    if (!_inputConnected || _alignmentRetry?.isActive == true) return;
+    if (_alignmentAttempts >= 3) {
+      setState(() => _inputStatus = 'Click the iPhone image to align controls');
+      return;
+    }
+    _alignmentRetry = Timer(const Duration(seconds: 2), () {
+      if (!_canControl || _inputArea != null) return;
+      _alignmentAttempts++;
+      _sendInput({'type': 'align'});
     });
   }
 
-  bool get _canControl => _live && _inputArea != null;
+  void _releaseOnFocusLoss() {
+    if (!_keyboard.hasFocus) _releasePointer();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _releasePointer();
+  }
+
+  void _releasePointer() {
+    if (_pointer == null) return;
+    _pointer = null;
+    _sendInput({'type': 'release'});
+  }
 
   void _sendInput(Map<String, Object> event) {
     final process = _process;
@@ -276,23 +480,17 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
     }
   }
 
-  void _forwardText() {
-    final value = _text.value;
-    if (value.text.isEmpty || !value.composing.isCollapsed) return;
-    _text.clear();
-    final runes = value.text.runes.toList(growable: false);
-    for (var start = 0; start < runes.length; start += 128) {
-      _sendInput({
-        'type': 'text',
-        'text': String.fromCharCodes(runes.skip(start).take(128)),
-      });
-    }
-  }
-
   KeyEventResult _keyEvent(FocusNode node, KeyEvent event) {
     if (!_canControl || !_keyboard.hasFocus) return KeyEventResult.ignored;
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (event is KeyDownEvent &&
+        keyboard.isControlPressed &&
+        event.logicalKey == LogicalKeyboardKey.keyV) {
+      unawaited(_paste());
+      return KeyEventResult.handled;
     }
     final key = switch (event.logicalKey) {
       LogicalKeyboardKey.backspace => 'backspace',
@@ -306,14 +504,53 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
       LogicalKeyboardKey.arrowDown => 'down',
       _ => null,
     };
-    if (key == null) return KeyEventResult.ignored;
+    if (key == null) {
+      final character = event.character;
+      if (keyboard.isControlPressed ||
+          keyboard.isAltPressed ||
+          keyboard.isMetaPressed ||
+          character == null) {
+        return KeyEventResult.ignored;
+      }
+      _forwardText(character);
+      return KeyEventResult.handled;
+    }
     _sendInput({'type': 'key', 'key': key});
     return KeyEventResult.handled;
   }
 
+  Future<void> _paste() async {
+    final connection = _connection;
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    if (text != null && _current(connection)) _forwardText(text);
+  }
+
+  void _forwardText(String text) {
+    if (!_keyboard.hasFocus || !_canControl) return;
+    final printable = text.codeUnits
+        .where((code) => code >= 32 && code <= 126)
+        .toList();
+    for (var offset = 0; offset < printable.length; offset += 128) {
+      _sendInput({
+        'type': 'text',
+        'text': String.fromCharCodes(printable.skip(offset).take(128)),
+      });
+    }
+  }
+
   void _pointerEvent(String type, PointerEvent event, Rect image) {
     final normalized = _inputArea;
-    if (normalized == null) return;
+    if (normalized == null) {
+      if (type == 'press' &&
+          _canControl &&
+          image.contains(event.localPosition)) {
+        _keyboard.requestFocus();
+        _alignmentAttempts = 0;
+        setState(() => _inputStatus = 'Aligning iPhone screen…');
+        _sendInput({'type': 'align'});
+      }
+      return;
+    }
     final screen = Rect.fromLTWH(
       image.left + normalized.left * image.width,
       image.top + normalized.top * image.height,
@@ -333,73 +570,52 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
     } else if (_pointer != event.pointer) {
       return;
     }
-    if (type == 'release') _pointer = null;
     if (event is PointerCancelEvent || screen.isEmpty) {
-      _sendInput({'type': 'release'});
+      _releasePointer();
       return;
     }
-    _sendInput({
+    final input = <String, Object>{
       'type': type,
       'x': ((local.dx - screen.left) / screen.width).clamp(0.0, 0.99999),
       'y': ((local.dy - screen.top) / screen.height).clamp(0.0, 0.99999),
-    });
+    };
+    if (type == 'release') _pointer = null;
+    _sendInput(input);
   }
 
   Widget _surface() => Focus(
+    focusNode: _keyboard,
     onKeyEvent: _keyEvent,
     child: LayoutBuilder(
       builder: (context, constraints) {
-        final frame = _image;
+        final size = _frameSize;
+        final texture = _texture;
         final viewport = constraints.biggest;
-        final area = frame == null
+        final area = size == null
             ? Rect.zero
             : Alignment.center.inscribe(
-                applyBoxFit(
-                  BoxFit.contain,
-                  Size(frame.width.toDouble(), frame.height.toDouble()),
-                  viewport,
-                ).destination,
+                applyBoxFit(BoxFit.contain, size, viewport).destination,
                 Offset.zero & viewport,
               );
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned(
-              left: area.left,
-              top: area.top,
-              width: 1,
-              height: 1,
-              child: ExcludeSemantics(
-                child: IgnorePointer(
-                  child: Opacity(
-                    opacity: 0,
-                    child: EditableText(
-                      controller: _text,
-                      focusNode: _keyboard,
-                      style: const TextStyle(fontSize: 14),
-                      cursorColor: Colors.white,
-                      backgroundCursorColor: Colors.black,
-                      autocorrect: false,
-                      enableSuggestions: false,
+        return Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) => _pointerEvent('press', event, area),
+          onPointerMove: (event) => _pointerEvent('move', event, area),
+          onPointerUp: (event) => _pointerEvent('release', event, area),
+          onPointerCancel: (event) => _pointerEvent('release', event, area),
+          child: ColoredBox(
+            color: Colors.black,
+            child: size == null
+                ? const Icon(Icons.phone_iphone, size: 54)
+                : texture == null
+                ? RawImage(image: _image, fit: BoxFit.contain)
+                : Center(
+                    child: SizedBox.fromSize(
+                      size: area.size,
+                      child: Texture(textureId: texture),
                     ),
                   ),
-                ),
-              ),
-            ),
-            Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerDown: (event) => _pointerEvent('press', event, area),
-              onPointerMove: (event) => _pointerEvent('move', event, area),
-              onPointerUp: (event) => _pointerEvent('release', event, area),
-              onPointerCancel: (event) => _pointerEvent('release', event, area),
-              child: ColoredBox(
-                color: Colors.black,
-                child: frame == null
-                    ? const Icon(Icons.phone_iphone, size: 54)
-                    : RawImage(image: frame, fit: BoxFit.contain),
-              ),
-            ),
-          ],
+          ),
         );
       },
     ),
@@ -407,10 +623,13 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
 
   @override
   void dispose() {
+    _releasePointer();
     _connection++;
+    WidgetsBinding.instance.removeObserver(this);
+    _alignmentRetry?.cancel();
     final process = _process;
     if (process != null) unawaited(_disconnect(process));
-    _text.dispose();
+    _windowsInput.setMethodCallHandler(null);
     _keyboard.dispose();
     _image?.dispose();
     super.dispose();
@@ -421,6 +640,40 @@ class _SimulatorViewerState extends State<SimulatorViewer> {
     appBar: AppBar(
       title: Text(widget.title),
       actions: [
+        PopupMenuButton<String>(
+          initialValue: _codec,
+          tooltip: 'Video codec',
+          onSelected: (codec) {
+            if (_codec == codec) return;
+            _codec = codec;
+            unawaited(_connect());
+          },
+          itemBuilder: (context) => const [
+            PopupMenuItem(value: 'h264', child: Text('H.264')),
+            PopupMenuItem(value: 'jpeg', child: Text('JPEG')),
+          ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(_codec == 'h264' ? 'H.264' : 'JPEG'),
+          ),
+        ),
+        PopupMenuButton<int>(
+          initialValue: _frameRate,
+          tooltip: 'Maximum capture frame rate',
+          onSelected: (rate) {
+            if (_frameRate == rate) return;
+            _frameRate = rate;
+            unawaited(_connect());
+          },
+          itemBuilder: (context) => const [
+            PopupMenuItem(value: 30, child: Text('30 FPS max')),
+            PopupMenuItem(value: 60, child: Text('60 FPS max')),
+          ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text('$_frameRate FPS max'),
+          ),
+        ),
         IconButton(
           tooltip: 'Reconnect',
           onPressed: _connect,

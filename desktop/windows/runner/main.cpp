@@ -38,6 +38,18 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {
+    if (simulator_window && msg.wParam == VK_PACKET) {
+      if (msg.message == WM_KEYDOWN) {
+        // VK_PACKET carries text without a physical key for Flutter to map.
+        ::TranslateMessage(&msg);
+        MSG character;
+        if (::PeekMessageW(&character, msg.hwnd, WM_CHAR, WM_CHAR, PM_REMOVE)) {
+          window.ForwardSimulatorCharacter(static_cast<wchar_t>(character.wParam));
+        }
+        continue;
+      }
+      if (msg.message == WM_KEYUP) continue;
+    }
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
   }

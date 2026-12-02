@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,23 @@ Stream<Uint8List> chunks(List<List<int>> values) =>
     Stream.fromIterable(values.map(Uint8List.fromList));
 
 void main() {
+  test('keeps only the newest frame while rendering is paused', () async {
+    final input = StreamController<int>();
+    final received = <int>[];
+    final done = Completer<void>();
+    final subscription = newestFrames(input.stream)
+        .listen(received.add, onDone: done.complete);
+    input.add(1);
+    await Future<void>.delayed(Duration.zero);
+    subscription.pause();
+    input.add(2);
+    input.add(3);
+    await input.close();
+    subscription.resume();
+    await done.future;
+    expect(received, [1, 3]);
+  });
+
   test('reads split frames and skips heartbeats', () async {
     final frames = await simulatorFrames(
       chunks([

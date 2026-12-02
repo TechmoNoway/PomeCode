@@ -79,10 +79,15 @@ private struct Capture {
     @MainActor
     static func main() async {
         let args = Array(CommandLine.arguments.dropFirst())
-        guard args.count == 3,
-              args[2] == "live" || (Int(args[2]).map { (1...120).contains($0) } ?? false)
-        else {
-            fputs("Usage: Capture OUTPUT_DIRECTORY SIMULATOR_TITLE SECONDS|live\n", stderr)
+        let mode = args.count >= 3 ? args[2] : ""
+        let useH264 = mode == "live-h264"
+        let live = mode == "live" || useH264
+        let duration = Int(mode)
+        let requestedFPS = args.count == 4 ? Int32(args[3]) : 30
+        guard (args.count == 3 && (live || duration.map { (1...120).contains($0) } == true)) ||
+              (args.count == 4 && live && (requestedFPS == 30 || requestedFPS == 60)),
+              let frameRate = requestedFPS else {
+            fputs("Usage: Capture OUTPUT_DIRECTORY SIMULATOR_TITLE SECONDS|live|live-h264 [30|60]\n", stderr)
             exit(2)
         }
         let directory = URL(fileURLWithPath: args[0], isDirectory: true)
@@ -116,18 +121,21 @@ private struct Capture {
             let window = matches[0]
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let configuration = SCStreamConfiguration()
-            let scale = min(2, 1080 / max(filter.contentRect.width, filter.contentRect.height))
-            configuration.width = max(1, Int((filter.contentRect.width * scale).rounded()))
-            configuration.height = max(1, Int((filter.contentRect.height * scale).rounded()))
-            configuration.pixelFormat = kCVPixelFormatType_32BGRA
-            configuration.minimumFrameInterval = CMTime(value: 1, timescale: 12)
+            let maxDimension: CGFloat = live ? 960 : 1080
+            let scale = min(2, maxDimension / max(filter.contentRect.width, filter.contentRect.height))
+            configuration.width = max(1, Int((filter.contentRect.width * scale / 2).rounded())) * 2
+            configuration.height = max(1, Int((filter.contentRect.height * scale / 2).rounded())) * 2
+            configuration.pixelFormat = useH264
+                ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+            configuration.minimumFrameInterval = CMTime(value: 1, timescale: frameRate)
             configuration.queueDepth = 3
             configuration.showsCursor = false
             configuration.ignoreShadowsSingleWindow = true
-            let selected = "window=\(window.windowID) title=\(window.title ?? "") pixels=\(configuration.width)x\(configuration.height)"
-            if args[2] == "live" {
+            let selected = "window=\(window.windowID) title=\(window.title ?? "") pixels=\(configuration.width)x\(configuration.height) max_fps=\(frameRate)"
+            if live {
                 try await captureLive(filter: filter, configuration: configuration,
-                                      directory: directory, selected: selected)
+                                      directory: directory, selected: selected, useH264: useH264,
+                                      frameRate: Int(frameRate))
                 return
             }
             let recorder = FrameRecorder(directory: directory)
@@ -135,7 +143,7 @@ private struct Capture {
             try recorder.add(to: stream)
             try await stream.startCapture()
             try "capturing \(selected)\n".write(to: status, atomically: true, encoding: .utf8)
-            try await Task.sleep(for: .seconds(Int(args[2])!))
+            try await Task.sleep(for: .seconds(duration!))
             try await stream.stopCapture()
             let count = try recorder.finish()
             try "done frames=\(count) \(selected)\n"

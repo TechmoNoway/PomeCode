@@ -12,7 +12,7 @@ case "${2:-capture}" in
         name='Pome Simulator Capture'
         identifier=dev.pomecode.simulatorcapture
         executable=Capture
-        version=2
+        version=4
         ;;
     input)
         name='Pome Simulator Input'
@@ -64,7 +64,8 @@ case "$executable" in
     Capture)
         /usr/libexec/PlistBuddy -c 'Add :NSScreenCaptureUsageDescription string PomeCode captures the selected iPhone Simulator window.' "$bundle/Contents/Info.plist"
         /usr/bin/xcrun swiftc -parse-as-library -O -target "$(/usr/bin/uname -m)-apple-macosx15.0" \
-            "$source_dir/Capture.swift" "$source_dir/LiveCapture.swift" -o "$bundle/Contents/MacOS/$executable"
+            "$source_dir/Capture.swift" "$source_dir/LiveCapture.swift" "$source_dir/H264.swift" \
+            -o "$bundle/Contents/MacOS/$executable"
         ;;
     Input)
         /usr/bin/xcrun clang -fobjc-arc -O2 -mmacosx-version-min=15.0 -framework AppKit \

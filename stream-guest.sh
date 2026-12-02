@@ -3,9 +3,25 @@ set -eu
 
 helper="$HOME/Applications/Pome Simulator Capture.app"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$helper/Contents/Info.plist" 2>/dev/null) || version=
-if [ "$version" != 2 ]; then
-    echo 'Install the streaming version of Pome Simulator Capture in ~/Applications.' >&2
+if [ "$version" != 2 ] && [ "$version" != 3 ] && [ "$version" != 4 ]; then
+    echo 'Install Pome Simulator Capture in ~/Applications on macOS.' >&2
     exit 1
+fi
+simulator_title=$1
+input_mode=$2
+device=$3
+fps=${5:-30}
+if [ "$fps" = 60 ] && [ "$version" != 4 ]; then
+    echo 'Install Pome Simulator Capture version 4 to select 60 FPS.' >&2
+    exit 1
+fi
+capture_mode=live
+if [ "${4:-jpeg}" = h264 ]; then
+    if [ "$version" = 2 ]; then
+        echo 'Install Pome Simulator Capture version 3 or newer for H.264.' >&2
+        exit 1
+    fi
+    capture_mode=live-h264
 fi
 
 work=$(/usr/bin/mktemp -d /tmp/pome-simulator-stream.XXXXXXXX)
@@ -34,15 +50,17 @@ trap 'exit 143' HUP TERM
 /usr/bin/mkfifo "$work/frames"
 /bin/cat "$work/frames" &
 relay=$!
-/usr/bin/open -n -a "$helper" --args "$work" "$1" live
+set -- "$work" "$simulator_title" "$capture_mode"
+if [ "$version" = 4 ]; then set -- "$@" "$fps"; fi
+/usr/bin/open -n -a "$helper" --args "$@"
 
-if [ "$2" = input ]; then
+if [ "$input_mode" = input ]; then
     input_helper="$HOME/Applications/Pome Simulator Input.app"
     input_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$input_helper/Contents/Info.plist" 2>/dev/null) || input_version=
     if [ "$input_version" = 2 ]; then
         developer_dir=$(/usr/bin/xcode-select -p)
         exec 3<&0
-        "$input_helper/Contents/MacOS/Input" "$work" "$3" "$developer_dir" <&3 >&2 &
+        "$input_helper/Contents/MacOS/Input" "$work" "$device" "$developer_dir" <&3 >&2 &
         input_relay=$!
         exec 3<&-
     else
@@ -53,6 +71,7 @@ fi
 startup=0
 reported=
 reported_input=
+reference_started=
 while kill -0 "$relay" 2>/dev/null; do
     status=$(/bin/cat "$work/status.txt" 2>/dev/null) || status=
     case "$status" in
@@ -77,13 +96,20 @@ while kill -0 "$relay" 2>/dev/null; do
             printf '@pome-input %s\n' "$input_status" >&2
             reported_input=$input_status
         fi
-        if [ "$reported" = 1 ] && [ "$input_status" = 'Input ready' ] && [ -z "$reference_worker" ]; then
+        if [ -n "$reference_worker" ] && ! kill -0 "$reference_worker" 2>/dev/null; then
+            wait "$reference_worker" 2>/dev/null || :
+            reference_worker=
+        fi
+        if [ "$reported" = 1 ] && [ "$input_status" = 'Input ready' ] && [ -z "$reference_worker" ] &&
+            { [ -z "$reference_started" ] || [ -f "$work/reference-request" ]; }; then
+            /bin/rm -f "$work/reference-request"
+            reference_started=1
             (
-                if /usr/bin/xcrun simctl io "$3" screenshot "$work/device.png" >/dev/null 2>&1 &&
+                if /usr/bin/xcrun simctl io "$device" screenshot "$work/device.png" >/dev/null 2>&1 &&
                     /usr/bin/sips -Z 192 "$work/device.png" --out "$work/reference.png" >/dev/null 2>&1; then
                     printf '@pome-input-reference %s\n' "$(/usr/bin/base64 -b 0 -i "$work/reference.png")" >&2
                 else
-                    echo '@pome-input Could not align the iPhone screen. Reconnect to retry.' >&2
+                    echo '@pome-input-reference-failed' >&2
                 fi
             ) &
             reference_worker=$!

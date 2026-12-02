@@ -14,9 +14,11 @@ To sign in to a running headless VM, open its console with `reims-ctl view VM_NA
 
 ## Live Simulator window
 
-Install version 2 of **Pome Simulator Capture** on the macOS guest using `tools/simulator-capture/build.sh` as shown below. If upgrading, keep the previous bundle as a backup and place the new bundle at `~/Applications/Pome Simulator Capture.app`. If macOS keeps rejecting screen recording after an upgrade, remove the previous helper entry in **Screen & System Audio Recording** and add the newly built app from `~/Applications`.
+Install version 4 of **Pome Simulator Capture** on the macOS guest using `tools/simulator-capture/build.sh` as shown below. If upgrading, keep the previous bundle as a backup and place the new bundle at `~/Applications/Pome Simulator Capture.app`. If macOS keeps rejecting screen recording after an upgrade, remove the previous helper entry in **Screen & System Audio Recording** and add the newly built app from `~/Applications`.
 
-With macOS signed in and the iPhone Simulator window open, select the iPhone in PomeCode and click **Open Simulator Window**. The viewer streams JPEG frames from ScreenCaptureKit over PomeCode's existing SSH connection. Resize the window to fit and use **Reconnect** after a disconnect.
+With macOS signed in and the iPhone Simulator window open, select the iPhone in PomeCode and click **Open Simulator Window**. The viewer streams H.264 from ScreenCaptureKit over SSH and decodes it with Windows Media Foundation. Choose **JPEG** from the video codec menu if needed. Resize the window to fit and use **Reconnect** after a disconnect.
+
+The viewer starts with a 30 FPS capture limit. Choose **60 FPS max** from the frame-rate menu to reconnect at a higher limit. Actual FPS depends on Simulator updates, encoding, transport and Windows rendering. [ScreenCaptureKit frame interval](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/minimumframeinterval)
 
 To enable controls, build the input helper on the macOS guest:
 
@@ -28,7 +30,19 @@ The input helper uses Xcode's SimulatorKit APIs and is versioned separately from
 
 Open the viewer and wait for **Input ready**. Click the iPhone display to tap and focus the keyboard, and drag with the primary mouse button to swipe. The keyboard forwards printable ASCII and editing keys using the Simulator's hardware keyboard. If you change the Simulator's orientation or size in macOS, click **Reconnect** to align the input area again. The live image remains available when controls cannot connect.
 
-The viewer uses `pome stream --input --device UDID`. Standard output carries a four-byte big-endian length followed by each JPEG frame. A zero length is a heartbeat. Input travels in the opposite direction through standard input as newline-delimited JSON events. Diagnostics go to standard error. For read-only streaming, omit `--input`.
+The viewer uses `pome stream --input --device UDID --codec h264`. Standard output carries a four-byte big-endian length followed by each Annex B access unit. In JPEG mode the same framing carries individual JPEG images. A zero length is a heartbeat. Input travels in the opposite direction through standard input as newline-delimited JSON events. Diagnostics go to standard error. For read-only streaming, omit `--input`.
+
+### Benchmark the Simulator stream
+
+Close other viewers and open the top of the Settings screen on a portrait iPhone 17. On Windows, run the benchmark against the same device, helper and SSH settings.
+
+```powershell
+go run ./tools/simulator-benchmark -cli .\pome.exe -device 'iPhone 17' -fps 30
+go run ./tools/simulator-benchmark -cli .\pome.exe -device 'iPhone 17' -fps 60
+go run ./tools/simulator-benchmark -cli .\pome.exe -device 'iPhone 17' -fps 60 -ffmpeg 'C:\Tools\ffmpeg.exe'
+```
+
+Return to the top of Settings before each run. The benchmark alternates 30 taps on General and Back, then counts decoded frames while dragging the list. Tap latency starts at the Windows input write and ends at the first decoded frame with a visible change in the phone area. The larger-change measurement includes more of the page transition.
 
 ## Build
 

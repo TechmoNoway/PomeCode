@@ -1,11 +1,13 @@
 #include "flutter_window.h"
 
 #include <flutter/method_channel.h>
+#include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
 #include <shobjidl.h>
 #include <wrl/client.h>
 
 #include <optional>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
@@ -52,6 +54,15 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
 
 FlutterWindow::~FlutterWindow() {}
 
+void FlutterWindow::ForwardSimulatorCharacter(wchar_t character) {
+  if (!flutter_controller_ || character < 32 || character > 126) return;
+  flutter::MethodChannel<flutter::EncodableValue> input(
+      flutter_controller_->engine()->messenger(), "pomecode/simulator_input",
+      &flutter::StandardMethodCodec::GetInstance());
+  input.InvokeMethod("text", std::make_unique<flutter::EncodableValue>(
+      std::string(1, static_cast<char>(character))));
+}
+
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
@@ -68,6 +79,11 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  auto* registrar = flutter::PluginRegistrarManager::GetInstance()
+      ->GetRegistrar<flutter::PluginRegistrarWindows>(
+          flutter_controller_->engine()->GetRegistrarForPlugin("PomeSimulatorVideo"));
+  simulator_video_ = std::make_unique<SimulatorVideo>(
+      registrar->messenger(), registrar->texture_registrar());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   flutter::MethodChannel<flutter::EncodableValue> picker(
       flutter_controller_->engine()->messenger(), "pomecode/folder",
@@ -94,6 +110,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  simulator_video_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

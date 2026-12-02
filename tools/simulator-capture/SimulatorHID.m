@@ -201,6 +201,11 @@ int main(int argc, const char *argv[]) {
                 NSString *type = event[@"type"];
                 if (![type isKindOfClass:NSString.class]) continue;
 
+                if ([type isEqualToString:@"align"]) {
+                    NSString *request = [directory stringByAppendingPathComponent:@"reference-request"];
+                    [@"" writeToFile:request atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                    continue;
+                }
                 if ([type isEqualToString:@"key"]) {
                     NSString *key = event[@"key"];
                     uint32_t code = [key isKindOfClass:NSString.class] ? editKey(key) : 0;
@@ -226,8 +231,8 @@ int main(int argc, const char *argv[]) {
                     [hid touchAt:point type:NSEventTypeLeftMouseDragged];
                     last = point;
                 } else if ([type isEqualToString:@"release"] && touching) {
-                    // Keep quick taps long enough for iOS scroll views to deliver them.
-                    NSTimeInterval remaining = 0.18 - (NSProcessInfo.processInfo.systemUptime - pressed);
+                    // Let the simulated digitizer see a short press before its release.
+                    NSTimeInterval remaining = 0.032 - (NSProcessInfo.processInfo.systemUptime - pressed);
                     if (remaining > 0) [NSThread sleepForTimeInterval:remaining];
                     [hid touchAt:point type:NSEventTypeLeftMouseUp];
                     touching = NO;

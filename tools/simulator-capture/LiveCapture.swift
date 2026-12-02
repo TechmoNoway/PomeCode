@@ -5,16 +5,20 @@ import Foundation
 import ImageIO
 import ScreenCaptureKit
 
-private final class JPEGCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+private final class LiveCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let output: FileHandle
-    private let encoder = CIContext(options: [.useSoftwareRenderer: true])
+    private let h264: H264Encoder?
+    private lazy var encoder = CIContext(options: [.useSoftwareRenderer: true])
     private let color = CGColorSpace(name: CGColorSpace.sRGB)!
     private let writer = DispatchQueue(label: "dev.pomecode.simulatorcapture.jpeg")
     private let slot = DispatchSemaphore(value: 1)
     private let lock = NSLock()
     private var error: (any Error)?
 
-    init(output: FileHandle) { self.output = output }
+    init(output: FileHandle, h264: H264Encoder?) {
+        self.output = output
+        self.h264 = h264
+    }
 
     func failure() -> (any Error)? { lock.withLock { error } }
 
@@ -29,10 +33,14 @@ private final class JPEGCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer,
                 of type: SCStreamOutputType) {
         guard let buffer = completeFrame(sample, type) else { return }
+        let timestamp = sample.presentationTimeStamp
         send {
-            self.encoder.jpegRepresentation(
+            if let h264 = self.h264 {
+                return h264.encode(buffer, at: timestamp)
+            }
+            return self.encoder.jpegRepresentation(
                 of: CIImage(cvPixelBuffer: buffer), colorSpace: self.color,
-                options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.72]
+                options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.64]
             )
         }
     }
@@ -56,7 +64,7 @@ private final class JPEGCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 }
 
 func captureLive(filter: SCContentFilter, configuration: SCStreamConfiguration,
-                 directory: URL, selected: String) async throws {
+                 directory: URL, selected: String, useH264: Bool, frameRate: Int) async throws {
     let fifo = directory.appendingPathComponent("frames")
     let status = directory.appendingPathComponent("status.txt")
     signal(SIGPIPE, SIG_IGN)
@@ -70,7 +78,10 @@ func captureLive(filter: SCContentFilter, configuration: SCStreamConfiguration,
     guard fcntl(fd, F_SETFL, 0) == 0 else {
         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
-    let capture = JPEGCapture(output: output)
+    let encoder = try useH264
+        ? H264Encoder(width: configuration.width, height: configuration.height, frameRate: frameRate)
+        : nil
+    let capture = LiveCapture(output: output, h264: encoder)
     let stream = SCStream(filter: filter, configuration: configuration, delegate: capture)
     try stream.addStreamOutput(capture, type: .screen,
                                sampleHandlerQueue: DispatchQueue(label: "dev.pomecode.simulatorcapture.live"))
