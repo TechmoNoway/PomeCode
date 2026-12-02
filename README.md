@@ -6,7 +6,11 @@ PomeCode is a Windows desktop app and CLI for building and running iOS projects 
 
 With Flutter and the Visual Studio Desktop development with C++ workload installed on Windows, run `.\build-desktop.ps1` from PowerShell. Open `PomeCode.exe` from `desktop\build\windows\x64\runner\Release`. Keep the release folder together so Flutter can load its engine and data. The script copies the Go CLI and, if needed, the local `pome.json` alongside the app.
 
-Choose a project folder, pick Flutter or Xcode, and refresh the iPhone simulator list. Use **Run on iPhone** to build and launch, or **Open Xcode** to use the IDE in the VM. Progress and build logs are available in the app. Sign in to the macOS desktop in QEMU if prompted.
+Choose a project folder, pick Flutter or Xcode, and refresh the iPhone simulator list. Use **Run on iPhone** to build and launch. If the Reims VM is stopped, PomeCode starts it in the background and waits for the macOS desktop over SSH. Progress and build logs are available in the app. Use **Open Simulator Window** to view and control the app.
+
+For initial setup or macOS sign-in, use `pome vm start` to start a stopped VM with its display window. **Open Xcode** opens the IDE on the macOS desktop. PomeCode reuses a running VM in its current display mode.
+
+To sign in to a running headless VM, open its console with `reims-ctl view VM_NAME` in a terminal. For an unattended startup, configure the SSH account to sign in automatically in the macOS guest. [Apple automatic login guide](https://support.apple.com/102316)
 
 ## Live Simulator window
 
@@ -45,7 +49,7 @@ go build -o pome.exe .
    .\pome.exe --vm sequoia-reims vm start
    ```
 
-2. In macOS, sign in to the desktop and enable **System Settings → General → Sharing → Remote Login** for that account. Set up OpenSSH public-key authentication from Windows and verify the guest's host key when connecting for the first time. PomeCode uses the Windows OpenSSH client and its existing identity, host configuration, and known hosts. [Apple Remote Login guide](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac)
+2. In macOS, sign in to the desktop and enable **System Settings → General → Sharing → Remote Login** for that account. Set up OpenSSH public-key authentication from Windows and verify the guest's host key when connecting for the first time. PomeCode uses the Windows OpenSSH client and its existing identity, host configuration, and known hosts. An unattended cold boot needs the same macOS account signed in to the desktop. [Apple Remote Login guide](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac)
 
 3. Install Xcode and an iOS Simulator runtime in the guest, open Xcode once to finish setup, and make its developer directory active with `xcode-select`. Create at least one iPhone simulator. For Flutter projects, install Flutter and project tooling such as CocoaPods in the guest if the project needs it. [Xcode components](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components) · [Flutter iOS setup](https://docs.flutter.dev/platform-integration/ios/setup)
 
@@ -74,6 +78,8 @@ Set `sshConfig` in `pome.json` or pass `--ssh-config` before the command to use 
 Use `--workspace` for an Xcode workspace and a shared scheme for native builds. Choose a simulator by UDID if more than one device shares the same name. If you omit `--device`, the CLI uses the only booted iPhone or the only available iPhone. Use `--app Name.app` when the build produces multiple apps.
 
 Each run uploads a snapshot of the source to a temporary directory in macOS, builds a Debug app for iOS Simulator, then installs and launches it. Native dependencies need to be available to the guest build. Flutter builds use the guest SDK and resolve the project's dependencies. `run` writes progress and build logs to stderr, and the resulting device and bundle ID to stdout as JSON. `vm stop` requests graceful shutdown and waits for the guest.
+
+`run`, `devices`, and `stream` set `REIMS_VGPU_WINDOW=0` in the Reims VM configuration when starting a stopped VM. Starting a stopped VM through `pome vm start` or `pome xcode` clears that override to open the display window. [Reims display options](https://github.com/steelbrain/reims-vgpu#environment-overrides)
 
 For Flutter projects with generated source, run the project's code generation step in the source folder before building. Keep the generated Dart files alongside the source so they are included in the upload.
 

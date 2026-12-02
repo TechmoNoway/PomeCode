@@ -116,14 +116,14 @@ func execute(ctx context.Context, args []string, out, log io.Writer) error {
 	case "vm":
 		return app.vmCommand(ctx, args[1:])
 	case "xcode":
-		if err := app.ready(ctx); err != nil {
+		if err := app.ready(ctx, false); err != nil {
 			return err
 		}
 		app.progress("xcode", "Opening Xcode in macOS")
 		return app.ssh(ctx, nil, log, log, "/bin/sh", "-c",
 			`developer=$(/usr/bin/xcode-select -p) && /usr/bin/open -a "${developer%/Contents/Developer}"`)
 	case "devices":
-		if err := app.ready(ctx); err != nil {
+		if err := app.ready(ctx, true); err != nil {
 			return err
 		}
 		devices, err := app.devices(ctx)

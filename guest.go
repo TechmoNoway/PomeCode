@@ -66,7 +66,7 @@ func shellCommand(args ...string) string {
 	return strings.Join(quoted, " ")
 }
 
-func (app cli) ready(ctx context.Context) error {
+func (app cli) ready(ctx context.Context, headless bool) error {
 	if err := app.checkSSH(); err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func (app cli) ready(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := app.start(ctx, vm); err != nil {
+	if err := app.start(ctx, vm, headless); err != nil {
 		return fmt.Errorf("start VM: %w", err)
 	}
 	app.progress("connect", fmt.Sprintf("Connecting to macOS via %s", app.SSH))
@@ -95,8 +95,11 @@ func (app cli) ready(ctx context.Context) error {
 		message := strings.TrimSpace(details.String())
 		if errors.As(err, &exit) && exit.ExitCode() == 42 {
 			message = "sign in to the macOS desktop using the same account as SSH"
+			if headless {
+				message += fmt.Sprintf(". Open the VM console with reims-ctl view -- %q", vm.Name)
+			}
 			if !waitingForLogin {
-				app.progress("login", "Sign in to the macOS desktop in the QEMU window")
+				app.progress("login", "Waiting for the macOS desktop sign-in")
 				waitingForLogin = true
 			}
 		}

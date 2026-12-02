@@ -91,7 +91,7 @@ func (app cli) run(ctx context.Context, args []string) error {
 	if _, err := archive.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if err := app.ready(ctx); err != nil {
+	if err := app.ready(ctx, true); err != nil {
 		return err
 	}
 	devices, err := app.devices(ctx)

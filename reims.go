@@ -54,7 +54,7 @@ func (app cli) vmCommand(ctx context.Context, args []string) error {
 	case "status":
 		return json.NewEncoder(app.out).Encode(vm)
 	case "start":
-		return app.start(ctx, vm)
+		return app.start(ctx, vm, false)
 	case "stop":
 		switch vm.State {
 		case "stopped":
@@ -69,12 +69,22 @@ func (app cli) vmCommand(ctx context.Context, args []string) error {
 	}
 }
 
-func (app cli) start(ctx context.Context, vm vmInfo) error {
+func (app cli) start(ctx context.Context, vm vmInfo, headless bool) error {
 	switch vm.State {
 	case "running":
 		return nil
 	case "stopped":
-		app.progress("vm", fmt.Sprintf("Starting VM %s", vm.Name))
+		message := fmt.Sprintf("Starting VM %s", vm.Name)
+		windowSetting := "REIMS_VGPU_WINDOW="
+		if headless {
+			message += " in the background"
+			windowSetting += "0"
+		}
+		app.progress("vm", message)
+		// Reims drops the inherited window override and reads the VM's own setting.
+		if err := app.reims(ctx, "set", "--env", windowSetting, "--", vm.Name); err != nil {
+			return fmt.Errorf("configure Reims VM display: %w", err)
+		}
 		err := app.reims(ctx, "start", "--", vm.Name)
 		if err != nil {
 			if current, statusErr := app.vm(ctx); statusErr == nil && current.Name == vm.Name && current.State == "running" {
@@ -89,7 +99,10 @@ func (app cli) start(ctx context.Context, vm vmInfo) error {
 
 func (app cli) reims(ctx context.Context, args ...string) error {
 	cmd := exec.CommandContext(ctx, "reims-ctl", args...)
-	cmd.Stdout, cmd.Stderr = app.log, app.log
+	cmd.Stderr = app.log
+	if args[0] != "set" {
+		cmd.Stdout = app.log
+	}
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("reims-ctl %s: %w", args[0], err)
 	}

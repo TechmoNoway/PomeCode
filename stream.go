@@ -47,7 +47,7 @@ func (app cli) stream(ctx context.Context, args []string) error {
 		}()
 		ctx = watch
 	}
-	if err := app.ready(ctx); err != nil {
+	if err := app.ready(ctx, true); err != nil {
 		return err
 	}
 	devices, err := app.devices(ctx)
