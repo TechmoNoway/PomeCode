@@ -5,14 +5,19 @@
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Composition.Desktop.h>
 
+// Matches the launcher outline in appearance.dart, in logical pixels.
+constexpr int kLauncherCornerRadius = 20;
+
+bool SetRoundedWindowRegion(HWND window, int width, int height, int radius);
+
 // Flutter's HWND paints into the application's redirection bitmap. A separate
 // non-interactive surface lets DWM blur only what is behind that bitmap.
 class DesktopBackdrop {
  public:
   ~DesktopBackdrop();
-  bool Enable(HWND window);
+  bool Enable(HWND window, bool launcher);
   void Disable();
-  void Sync();
+  void Sync(bool launcher);
 
  private:
   winrt::Windows::System::DispatcherQueueController queue_{nullptr};

@@ -26,12 +26,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                                 command_line_arguments[0] == "--simulator-window";
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
-  FlutterWindow window(project);
+  FlutterWindow window(project, simulator_window);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(simulator_window ? 460 : 1060,
                         simulator_window ? 810 : 720);
   const wchar_t* title = simulator_window ? L"PomeCode Simulator" : L"PomeCode";
-  if (!window.Create(title, origin, size)) {
+  if (!window.Create(title, origin, size, !simulator_window)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

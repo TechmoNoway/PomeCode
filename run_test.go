@@ -166,11 +166,86 @@ func TestGuestLogForwardsProgressAndBuildErrors(t *testing.T) {
 func TestGuestLogKeepsPlainCLIOutput(t *testing.T) {
 	var output bytes.Buffer
 	log := guestLog{app: cli{log: &output}, stage: "upload", buildKind: "xcode"}
-	if _, err := io.WriteString(&log, "POME_STAGE pods\n[!] pod installation warning\r\n"); err != nil {
+	if _, err := io.WriteString(&log, "POME_SOURCE_ROOT /tmp/pome-build.abc/source\t/private/tmp/pome-build.abc/source\n"+
+		"POME_STAGE pods\n[!] pod installation warning\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	if want := "Installing CocoaPods dependencies\n[!] pod installation warning\r\n"; output.String() != want {
 		t.Fatalf("output = %q, want %q", output.String(), want)
+	}
+}
+
+func TestGuestLogLinksOnlyFilesInTheBuildSnapshot(t *testing.T) {
+	root := t.TempDir()
+	const appFile = "My App/Main.swift"
+	const vendoredPodFile = "Vendor/Local Pod/main.m"
+	const podsFile = "ios/Pods/AnotherPod/Source.m"
+	const generatedFile = "ios/Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
+	for _, file := range []string{appFile, vendoredPodFile, podsFile} {
+		local := filepath.Join(root, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(local), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(local, []byte("source"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const logicalRoot = "/Volumes/Mac User/Snapshots/pome-build.abc/source"
+	const physicalRoot = "/private/var/folders/abc/pome-build.abc/source"
+	const varAlias = "/var/folders/abc/pome-build.abc/source"
+	const unrelatedRoot = "/private/tmp/pome-build.xyz/source"
+	for _, flavor := range []string{"native", "flutter"} {
+		t.Run(flavor, func(t *testing.T) {
+			sourceFiles := make(map[string]struct{})
+			if err := packSourceFiles(context.Background(), io.Discard, root, flavor == "flutter", sourceFiles); err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			log := guestLog{app: cli{log: &output, events: true}, stage: "upload", buildKind: flavor, sourceFiles: sourceFiles}
+			if _, err := io.WriteString(&log, "POME_SOURCE_ROOT "+logicalRoot+"\t"+physicalRoot+"\n"+
+				"POME_SOURCE_ROOT "+unrelatedRoot+"\t"+unrelatedRoot+"\nPOME_STAGE build\n"); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(output.String(), "POME_SOURCE_ROOT") || strings.Contains(output.String(), logicalRoot) {
+				t.Fatalf("guest snapshot markers leaked: %q", output.String())
+			}
+			podsLink := podsFile
+			if flavor == "flutter" {
+				// The Windows file exists, but Flutter's generated Pods are excluded from upload.
+				podsLink = ""
+			}
+			for _, tc := range []struct{ file, relative string }{
+				{varAlias + "/" + appFile, appFile},
+				{physicalRoot + "/" + appFile, appFile},
+				{logicalRoot + "/./" + appFile, appFile},
+				{physicalRoot + "/" + vendoredPodFile, vendoredPodFile},
+				{physicalRoot + "/" + podsFile, podsLink},
+				{physicalRoot + "/" + generatedFile, ""},
+				{physicalRoot + "-other/" + appFile, ""},
+				{physicalRoot + "/../source/" + appFile, ""},
+				{unrelatedRoot + "/" + appFile, ""},
+				{"/Applications/Xcode.app/SDKs/" + appFile, ""},
+				{appFile, ""},
+			} {
+				output.Reset()
+				message := tc.file + ":8:17: warning: deprecated"
+				if _, err := io.WriteString(&log, message+"\n"); err != nil {
+					t.Fatal(err)
+				}
+				var event buildLogEvent
+				wire := output.String()
+				if err := json.Unmarshal([]byte(strings.TrimPrefix(wire, "@pome ")), &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.Message != message || event.File != tc.file || event.RelativeFile != tc.relative || event.Line != 8 || event.Column != 17 {
+					t.Errorf("event = %+v, want original %q and relative file %q", event, tc.file, tc.relative)
+				}
+				if tc.relative == "" && strings.Contains(wire, `"relativeFile"`) {
+					t.Errorf("encoded optional relativeFile for %q: %s", tc.file, wire)
+				}
+			}
+		})
 	}
 }
 

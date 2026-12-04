@@ -20,6 +20,7 @@ Usage: pome [global options] <command>
   vm status | start | stop | console  Manage an existing Reims VM
   screen-recording                  Ask macOS for capture permission
   xcode                             Open Xcode in macOS
+  schemes [options]                 List native Xcode schemes as JSON
   devices                           List available iPhone simulators as JSON
   stream [--device UDID] [--input]  Stream a booted Simulator as framed JPEG
   build [options]                   Build an iOS app for Simulator
@@ -108,6 +109,9 @@ func execute(ctx context.Context, args []string, out, log io.Writer) error {
 
 	if args[0] == "build" || args[0] == "run" {
 		return app.build(ctx, args[0], args[1:])
+	}
+	if args[0] == "schemes" {
+		return app.schemes(ctx, args[1:])
 	}
 	if args[0] == "stream" {
 		return app.stream(ctx, args[1:])

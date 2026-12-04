@@ -9,10 +9,16 @@ import 'language.dart';
 const filePickerChannel = MethodChannel('pomecode/folder');
 
 class BuildConsole extends StatefulWidget {
-  const BuildConsole({super.key, required this.log, required this.heading});
+  const BuildConsole({
+    super.key,
+    required this.log,
+    required this.heading,
+    this.onOpenLocation,
+  });
 
   final BuildLog log;
   final Widget heading;
+  final ValueChanged<BuildLogEntry>? onOpenLocation;
 
   @override
   State<BuildConsole> createState() => _BuildConsoleState();
@@ -173,7 +179,7 @@ class _BuildConsoleState extends State<BuildConsole> {
     final details = [entry.target, entry.location].nonNulls
         .where((detail) => detail.isNotEmpty && !message.contains(detail))
         .join(' · ');
-    return Text.rich(
+    final text = Text.rich(
       TextSpan(
         text: message,
         children: [
@@ -190,6 +196,36 @@ class _BuildConsoleState extends State<BuildConsole> {
         fontSize: 13,
         height: 1.6,
       ),
+    );
+    final openLocation = widget.onOpenLocation;
+    if (openLocation == null ||
+        entry.relativeFile?.isNotEmpty != true ||
+        (entry.line ?? 0) <= 0) {
+      return text;
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              excludeFromSemantics: true,
+              onTap: () => openLocation(entry),
+              child: text,
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: context.tr('Open source location'),
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          padding: EdgeInsets.zero,
+          color: color,
+          onPressed: () => openLocation(entry),
+          icon: const Icon(Icons.open_in_new_rounded, size: 16),
+        ),
+      ],
     );
   }
 

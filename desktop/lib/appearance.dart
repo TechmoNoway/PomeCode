@@ -102,10 +102,12 @@ class WorkspaceBackdrop extends StatelessWidget {
     super.key,
     required this.child,
     this.acrylic = false,
+    this.launcher = false,
   });
 
   final Widget child;
   final bool acrylic;
+  final bool launcher;
 
   @override
   Widget build(BuildContext context) {
@@ -117,6 +119,26 @@ class WorkspaceBackdrop extends StatelessWidget {
     final tint = glass
         ? neutral.withValues(alpha: acrylic ? 1 - prefs.transparency / 100 : 1)
         : colors.backdrop;
+    if (launcher) {
+      // The host window and its blur surface share this 20-DIP outline.
+      const corners = BorderRadius.all(Radius.circular(20));
+      return ClipRRect(
+        borderRadius: corners,
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            borderRadius: corners,
+            border: Border.all(color: const Color(0x28ffffff), width: 1),
+          ),
+          child: ColoredBox(
+            color: const Color(0xff202124).withValues(
+              alpha: glass && acrylic ? 1 - prefs.transparency / 100 : 1,
+            ),
+            child: BackdropGroup(child: child),
+          ),
+        ),
+      );
+    }
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: RadialGradient(

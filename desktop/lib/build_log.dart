@@ -34,6 +34,7 @@ class BuildLogEntry {
     this.severity = BuildLogSeverity.info,
     this.target,
     this.file,
+    this.relativeFile,
     this.line,
     this.column,
   });
@@ -43,6 +44,7 @@ class BuildLogEntry {
   final BuildLogSeverity severity;
   final String? target;
   final String? file;
+  final String? relativeFile;
   final int? line;
   final int? column;
 
@@ -74,6 +76,7 @@ class BuildLogEntry {
               severity: severity ?? BuildLogSeverity.info,
               target: _eventField<String>(event, 'target'),
               file: _eventField<String>(event, 'file'),
+              relativeFile: _eventField<String>(event, 'relativeFile'),
               line: _eventField<int>(event, 'line'),
               column: _eventField<int>(event, 'column'),
             ),

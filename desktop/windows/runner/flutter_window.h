@@ -13,7 +13,7 @@
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
-  explicit FlutterWindow(const flutter::DartProject& project);
+  FlutterWindow(const flutter::DartProject& project, bool simulator_window);
   virtual ~FlutterWindow();
   void ForwardSimulatorCharacter(wchar_t character);
 
@@ -29,6 +29,7 @@ class FlutterWindow : public Win32Window {
 
   bool maximized_ = false;
   bool maximize_hovered_ = false;
+  const bool simulator_window_;
 
   // The project to run.
   flutter::DartProject project_;

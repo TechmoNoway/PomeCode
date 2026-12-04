@@ -1,0 +1,132 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pomecode_desktop/project_editor.dart';
+
+void main() {
+  late Directory root;
+  late File file;
+  late ProjectEditorController editor;
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('pome-editor-test-');
+    file = File('${root.path}${Platform.pathSeparator}Source.swift');
+    editor = ProjectEditorController();
+  });
+
+  tearDown(() {
+    editor.dispose();
+    if (file.existsSync()) file.deleteSync();
+    root.deleteSync();
+  });
+
+  test('rejects diagnostics outside the project root', () async {
+    for (final path in [
+      '../Source.swift',
+      'C:/Source.swift',
+      '/Source.swift',
+    ]) {
+      await expectLater(
+        editor.open(root.path, path),
+        throwsA(isA<ProjectEditorException>()),
+      );
+    }
+    expect(editor.selectedPath, isNull);
+  });
+
+  test('clearing a workspace invalidates a pending file open', () async {
+    file.writeAsStringSync('let message = "open"');
+    final opening = editor.open(root.path, 'Source.swift');
+    editor.clear();
+    expect(await opening, ProjectOpenResult.superseded);
+    expect(editor.selectedPath, isNull);
+  });
+
+  testWidgets('jumps to the diagnostic and saves UTF-8 BOM and CRLF', (
+    tester,
+  ) async {
+    const bom = [0xef, 0xbb, 0xbf];
+    const prefix = 'café 🥭 ';
+    final source = '${'// editor line\r\n' * 80}${prefix}let value = 42\r\n';
+    file.writeAsBytesSync([...bom, ...utf8.encode(source)]);
+    await _showEditor(tester, editor);
+    await tester.runAsync(() async {
+      expect(
+        await editor.open(
+          root.path,
+          'Source.swift',
+          line: 81,
+          column: utf8.encode(prefix).length + 1,
+        ),
+        ProjectOpenResult.opened,
+      );
+    });
+    await tester.pumpAndSettle();
+
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(
+      field.controller!.selection.extentOffset,
+      source.indexOf('let value'),
+    );
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(field.scrollController!.offset, greaterThan(0));
+    await tester.enterText(
+      find.byType(TextField),
+      'let số = 43\nlet tên = "☕"\n',
+    );
+    expect(editor.isDirty('Source.swift'), isTrue);
+    await tester.runAsync(editor.saveAll);
+    expect(file.readAsBytesSync(), [
+      ...bom,
+      ...utf8.encode('let số = 43\r\nlet tên = "☕"\r\n'),
+    ]);
+    expect(editor.hasUnsavedChanges, isFalse);
+  });
+
+  testWidgets('preserves external edits and skips stale diagnostic jumps', (
+    tester,
+  ) async {
+    file.writeAsStringSync('first line\nsecond line\n');
+    await _showEditor(tester, editor);
+    await tester.runAsync(
+      () => editor.open(root.path, 'Source.swift', line: 1),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byType(TextField),
+      'unsaved buffer\nnew line\n',
+    );
+    final field = tester.widget<TextField>(find.byType(TextField));
+    final selection = field.controller!.selection;
+    file.writeAsStringSync('saved externally\n');
+    await tester.runAsync(() async {
+      expect(
+        await editor.open(
+          root.path,
+          'Source.swift',
+          line: 2,
+          snapshotStartedAt: DateTime.now().add(const Duration(seconds: 1)),
+        ),
+        ProjectOpenResult.stale,
+      );
+      await expectLater(
+        editor.saveAll(),
+        throwsA(isA<ProjectEditorException>()),
+      );
+    });
+    expect(field.controller!.selection, selection);
+    expect(field.controller!.text, 'unsaved buffer\nnew line\n');
+    expect(file.readAsStringSync(), 'saved externally\n');
+    expect(editor.hasUnsavedChanges, isTrue);
+  });
+}
+
+Future<void> _showEditor(WidgetTester tester, ProjectEditorController editor) =>
+    tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ProjectEditor(controller: editor)),
+      ),
+    );

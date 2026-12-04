@@ -95,7 +95,18 @@ struct Frost : winrt::implements<Frost, effects::IGraphicsEffect,
 };
 }  // namespace
 
-bool DesktopBackdrop::Enable(HWND window) {
+bool SetRoundedWindowRegion(HWND window, int width, int height, int radius) {
+  HRGN shape = nullptr;
+  if (radius > 0) {
+    shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+    if (!shape) return false;
+  }
+  if (SetWindowRgn(window, shape, TRUE)) return true;
+  if (shape) DeleteObject(shape);
+  return false;
+}
+
+bool DesktopBackdrop::Enable(HWND window, bool launcher) {
   try {
     if (!winrt::Windows::UI::ViewManagement::UISettings()
              .AdvancedEffectsEnabled() ||
@@ -152,7 +163,7 @@ bool DesktopBackdrop::Enable(HWND window) {
       Disable();
       return false;
     }
-    Sync();
+    Sync(launcher);
     return true;
   } catch (const winrt::hresult_error&) {
     Disable();
@@ -179,7 +190,7 @@ void DesktopBackdrop::Disable() {
   corner_radius_ = -1;
 }
 
-void DesktopBackdrop::Sync() {
+void DesktopBackdrop::Sync(bool launcher) {
   if (!target_ || !glass_ || syncing_) return;
   syncing_ = true;
   if (!IsWindowVisible(app_) || IsIconic(app_)) {
@@ -191,18 +202,12 @@ void DesktopBackdrop::Sync() {
   GetClientRect(app_, &area);
   POINT top{};
   ClientToScreen(app_, &top);
-  const int radius = IsZoomed(app_) ? 0 : MulDiv(8, GetDpiForWindow(app_), 96);
+  const int radius = IsZoomed(app_) ? 0 : MulDiv(launcher ? kLauncherCornerRadius : 8, GetDpiForWindow(app_), 96);
   if (shape_size_.cx != area.right || shape_size_.cy != area.bottom ||
       radius != corner_radius_) {
-    HRGN shape = radius
-                     ? CreateRoundRectRgn(0, 0, area.right + 1, area.bottom + 1,
-                                          2 * radius, 2 * radius)
-                     : nullptr;
-    if (SetWindowRgn(glass_, shape, FALSE)) {
+    if (SetRoundedWindowRegion(glass_, area.right, area.bottom, radius)) {
       shape_size_ = {area.right, area.bottom};
       corner_radius_ = radius;
-    } else if (shape) {
-      DeleteObject(shape);
     }
   }
   SetWindowPos(glass_, app_, top.x, top.y, area.right, area.bottom,

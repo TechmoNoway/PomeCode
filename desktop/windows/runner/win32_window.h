@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 class DesktopBackdrop;
@@ -30,13 +31,11 @@ class Win32Window {
   Win32Window();
   virtual ~Win32Window();
 
-  // Creates a win32 window with |title| that is positioned and sized using
-  // |origin| and |size|. New windows are created on the default monitor. Window
-  // sizes are specified to the OS in physical pixels, hence to ensure a
-  // consistent size this function will scale the inputted width and height as
-  // as appropriate for the default monitor. The window is invisible until
-  // |Show| is called. Returns true if the window was created successfully.
-  bool Create(const std::wstring& title, const Point& origin, const Size& size);
+  // Creates a window of logical |size| at |origin|. In launcher mode the
+  // window starts centered on the pointer's monitor, and |size| becomes the
+  // default workspace size. The window is invisible until |Show| is called.
+  bool Create(const std::wstring& title, const Point& origin, const Size& size,
+              bool launcher_mode);
 
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
@@ -75,6 +74,7 @@ class Win32Window {
 
   static void PostToPomeCodeWindows(UINT message);
   bool ConfigureBackdrop(bool dark, bool acrylic);
+  bool SetLauncherMode(bool enabled);
 
  private:
   friend class WindowClassRegistrar;
@@ -92,8 +92,14 @@ class Win32Window {
   // Retrieves a class instance pointer for |window|
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
+  void SyncLauncherShape();
+  int shape_radius_ = 0;
+  SIZE shape_size_{};
   bool quit_on_close_ = false;
   bool maximize_pressed_ = false;
+  bool launcher_mode_ = false;
+  Size workspace_size_{0, 0};
+  std::optional<WINDOWPLACEMENT> workspace_placement_;
   std::unique_ptr<DesktopBackdrop> backdrop_;
 
   // window handle for top level window.

@@ -7,9 +7,17 @@ import 'package:material_ui/material_ui.dart';
 import 'appearance.dart';
 import 'build_console.dart';
 import 'build_log.dart';
+import 'dependencies_panel.dart';
 import 'desktop_window.dart';
+import 'git_clone_dialog.dart';
 import 'language.dart';
 import 'pome_cli.dart';
+import 'project_editor.dart';
+import 'project_launcher.dart';
+import 'project_schemes.dart';
+import 'project_tree.dart';
+import 'recent_projects.dart';
+import 'scheme_picker.dart';
 import 'simulator_viewer.dart';
 
 Future<void> main(List<String> args) async {
@@ -18,12 +26,20 @@ Future<void> main(List<String> args) async {
       args.length == 3 &&
       args.first == '--simulator-window' &&
       args[1].startsWith('--device=');
-  final (appearance, language, material, transparency, panelOpacity) = await (
+  final (
+    appearance,
+    language,
+    material,
+    transparency,
+    panelOpacity,
+    version,
+  ) = await (
     windowChannel.invokeMethod<String>('getAppearance'),
     windowChannel.invokeMethod<String>('getLanguage'),
     windowChannel.invokeMethod<String>('getMaterial'),
     windowChannel.invokeMethod<int>('getTransparency'),
     windowChannel.invokeMethod<int>('getPanelOpacity'),
+    windowChannel.invokeMethod<String>('getAppVersion'),
   ).wait;
   runApp(
     PomeCode(
@@ -34,6 +50,7 @@ Future<void> main(List<String> args) async {
       initialAcrylic: material != 'solid',
       initialTransparency: transparency,
       initialPanelOpacity: panelOpacity,
+      version: version?.split('+').first,
     ),
   );
 }
@@ -41,6 +58,7 @@ Future<void> main(List<String> args) async {
 class PomeCode extends StatefulWidget {
   const PomeCode({
     super.key,
+    this.version,
     this.simulatorDevice,
     this.simulatorTitle,
     this.initialAppearance = ThemeMode.light,
@@ -48,14 +66,17 @@ class PomeCode extends StatefulWidget {
     this.initialAcrylic = true,
     this.initialTransparency,
     this.initialPanelOpacity,
+    this.recentProjects,
   });
 
+  final String? version;
   final String? simulatorDevice;
   final String? simulatorTitle;
   final ThemeMode initialAppearance;
   final Locale initialLanguage;
   final bool initialAcrylic;
   final int? initialTransparency, initialPanelOpacity;
+  final RecentProjectsStore? recentProjects;
 
   @override
   State<PomeCode> createState() => _PomeCodeState();
@@ -73,6 +94,7 @@ class _PomeCodeState extends State<PomeCode> {
   final _navigator = GlobalKey<NavigatorState>();
   bool _maximized = false;
   bool _maximizeHovered = false;
+  bool _launcherMode = true;
 
   @override
   void initState() {
@@ -167,11 +189,19 @@ class _PomeCodeState extends State<PomeCode> {
             navigator: _navigator,
             maximized: _maximized,
             maximizeHovered: _maximizeHovered,
+            launcher: device == null && _launcherMode,
             child: navigator!,
           ),
         ),
         home: device == null
-            ? const Workspace()
+            ? Workspace(
+                version: widget.version,
+                recentProjects: widget.recentProjects,
+                onLauncherChanged: (launcher) => setState(() {
+                  _launcherMode = launcher;
+                  _maximizeHovered = false;
+                }),
+              )
             : SimulatorViewer(device: device, title: widget.simulatorTitle),
       ),
     );
@@ -181,17 +211,48 @@ class _PomeCodeState extends State<PomeCode> {
 typedef Device = ({String id, String name, String runtime, String state});
 
 class Workspace extends StatefulWidget {
-  const Workspace({super.key});
+  const Workspace({
+    super.key,
+    this.version,
+    this.recentProjects,
+    this.onLauncherChanged,
+  });
+
+  final String? version;
+
+  final RecentProjectsStore? recentProjects;
+  final ValueChanged<bool>? onLauncherChanged;
 
   @override
   State<Workspace> createState() => _WorkspaceState();
 }
 
-class _WorkspaceState extends State<Workspace> {
-  final _source = TextEditingController();
+class _WorkspaceState extends State<Workspace>
+    with SingleTickerProviderStateMixin {
   final _target = TextEditingController();
   final _scheme = TextEditingController();
   final _buildLog = BuildLog();
+  final _editor = ProjectEditorController();
+  late final TabController _sidebarTabs;
+  late final RecentProjectsStore _recentProjects;
+  final _consoleKey = GlobalKey();
+  List<RecentProject> _recent = [];
+  int _recentRequest = 0;
+  bool _loadingRecent = true;
+  String? _projectRoot;
+  DateTime? _buildStartedAt;
+  bool _openingProject = false;
+  bool _choosingProject = false;
+  bool _closingProject = false;
+  bool _openingConsole = false;
+  bool _waitingForLogin = false;
+  bool _startingBuild = false;
+  bool _packingSource = false;
+  bool _showFiles = true;
+  bool _loadingSchemes = false;
+  bool _manualScheme = false;
+  int _schemeRequest = 0;
+  List<String> _schemes = [];
   List<Device> _devices = [];
   String? _device;
   String? _lastRunDevice;
@@ -210,18 +271,23 @@ class _WorkspaceState extends State<Workspace> {
   @override
   void initState() {
     super.initState();
+    _sidebarTabs = TabController(length: 2, vsync: this);
+    _recentProjects = widget.recentProjects ?? RecentProjectsStore.local();
     macOSProfileChanges.addListener(_profileChanged);
-    _refreshVM();
+    unawaited(
+      _updateRecent(_recentProjects.load, 'Could not load recent projects.'),
+    );
   }
 
   @override
   void dispose() {
     macOSProfileChanges.removeListener(_profileChanged);
     _vmStatusTimer?.cancel();
-    _source.dispose();
     _target.dispose();
     _scheme.dispose();
+    _sidebarTabs.dispose();
     _buildLog.dispose();
+    _editor.dispose();
     super.dispose();
   }
 
@@ -231,6 +297,7 @@ class _WorkspaceState extends State<Workspace> {
   }
 
   Future<void> _refreshVM() async {
+    if (_projectRoot == null) return;
     final request = ++_vmStatusRequest;
     _vmStatusTimer?.cancel();
     File? cli;
@@ -266,44 +333,315 @@ class _WorkspaceState extends State<Workspace> {
   }
 
   Future<void> _chooseProject() async {
+    if (_choosingProject || _openingProject) return;
+    setState(() => _choosingProject = true);
     try {
       final path = await filePickerChannel.invokeMethod<String>(
         'choose',
         context.tr('Choose a project folder'),
       );
       if (path == null || !mounted) return;
-      final flutter = File('$path\\pubspec.yaml').existsSync();
-      final targets = flutter
+      await _openProject(path);
+    } catch (error) {
+      _error('$error');
+    } finally {
+      if (mounted) setState(() => _choosingProject = false);
+    }
+  }
+
+  Future<void> _createProject() async {
+    if (_choosingProject || _openingProject) return;
+    setState(() {
+      _choosingProject = true;
+      _failed = false;
+    });
+    try {
+      final path = await filePickerChannel.invokeMethod<String>(
+        'choose',
+        context.tr('Choose an empty folder for the new Flutter project'),
+      );
+      if (path == null || !mounted) return;
+      final directory = Directory(path);
+      if (!await directory.list().isEmpty) {
+        _error('Choose an empty folder to create a project.');
+        return;
+      }
+      final result = await Process.run(
+        Platform.isWindows ? 'flutter.bat' : 'flutter',
+        ['create', '--platforms=ios', '--no-pub', '.'],
+        workingDirectory: directory.path,
+      );
+      if (!mounted) return;
+      if (result.exitCode == 0) {
+        await _openProject(path);
+      } else {
+        _error(
+          result.stderr.toString().trim().isEmpty
+              ? 'Could not create the Flutter project.'
+              : result.stderr.toString().trim(),
+        );
+      }
+    } on ProcessException {
+      if (mounted) _error('Flutter SDK is required to create a project.');
+    } catch (error) {
+      if (mounted) _error('$error');
+    } finally {
+      if (mounted) setState(() => _choosingProject = false);
+    }
+  }
+
+  Future<void> _cloneProject() async {
+    if (_choosingProject || _openingProject) return;
+    setState(() {
+      _choosingProject = true;
+      _failed = false;
+    });
+    try {
+      final path = await showGitCloneDialog(context);
+      if (path != null && mounted) await _openProject(path);
+    } catch (error) {
+      _error('$error');
+    } finally {
+      if (mounted) setState(() => _choosingProject = false);
+    }
+  }
+
+  Future<void> _openProject(String path, {bool fromRecent = false}) async {
+    if (_busy || _startingBuild || _openingProject || _editor.isSaving) return;
+    if (path.trim().isEmpty) {
+      _error('Choose an existing project folder.');
+      return;
+    }
+    setState(() {
+      _openingProject = true;
+      _failed = false;
+    });
+    try {
+      final directory = Directory(path.trim());
+      if (!await directory.exists()) {
+        _error(
+          fromRecent
+              ? 'This project folder is no longer available.'
+              : 'Choose an existing project folder.',
+        );
+        return;
+      }
+      final selection = await directory.resolveSymbolicLinks();
+      final name = _baseName(selection);
+      final selectedContainer = _isXcodeContainer(name);
+      final root = selectedContainer
+          ? Directory(selection).parent.path
+          : selection;
+      if (!mounted || root == _projectRoot) return;
+      final flutter =
+          !selectedContainer &&
+          await File('$root${Platform.pathSeparator}pubspec.yaml').exists();
+      final targets = flutter || selectedContainer
           ? <String>[]
-          : Directory(path)
-                .listSync(followLinks: false)
-                .whereType<Directory>()
-                .map((entry) => entry.path.split('\\').last)
-                .where(
-                  (name) =>
-                      name.endsWith('.xcworkspace') ||
-                      name.endsWith('.xcodeproj'),
-                )
+          : await Directory(root)
+                .list(followLinks: false)
+                .where((entry) => entry is Directory)
+                .map((entry) => _baseName(entry.path))
+                .where(_isXcodeContainer)
                 .toList();
+      if (!mounted) return;
       final workspaces = targets.where((name) => name.endsWith('.xcworkspace'));
-      final target = workspaces.length == 1
+      final target = selectedContainer
+          ? name
+          : workspaces.length == 1
           ? workspaces.single
           : targets.length == 1
           ? targets.single
           : '';
+      _editor.clear();
+      _buildLog.start();
+      _sidebarTabs.index = 0;
       setState(() {
-        _source.text = path;
+        _projectRoot = root;
+        _buildStartedAt = null;
+        _showFiles = true;
         _flutter = flutter;
         _target.text = target;
-        _scheme.text = target.isEmpty
-            ? ''
-            : target.substring(0, target.lastIndexOf('.'));
+        _scheme.clear();
+        _manualScheme = false;
+        _schemes = [];
         _failed = false;
         _status = 'Project selected.';
       });
+      widget.onLauncherChanged?.call(false);
+      unawaited(_refreshVM());
+      await Future.wait([
+        _refreshSchemes(),
+        _updateRecent(
+          () => _recentProjects.remember(
+            RecentProject(path: selection, flutter: flutter),
+          ),
+          'Could not save recent projects.',
+        ),
+      ]);
     } catch (error) {
       _error('$error');
+    } finally {
+      if (mounted) setState(() => _openingProject = false);
     }
+  }
+
+  Future<void> _updateRecent(
+    Future<List<RecentProject>> Function() update,
+    String failure,
+  ) async {
+    final request = ++_recentRequest;
+    try {
+      final recent = await update();
+      if (mounted && request == _recentRequest) {
+        setState(() => _recent = recent);
+      }
+    } catch (_) {
+      if (mounted && request == _recentRequest) {
+        if (_projectRoot == null) {
+          _error(failure);
+        } else {
+          _notice(failure);
+        }
+      }
+    } finally {
+      if (mounted && request == _recentRequest && _loadingRecent) {
+        setState(() => _loadingRecent = false);
+      }
+    }
+  }
+
+  Future<void> _returnToLauncher() async {
+    if (_busy ||
+        _startingBuild ||
+        _openingProject ||
+        _closingProject ||
+        _editor.isSaving) {
+      return;
+    }
+    setState(() => _closingProject = true);
+    try {
+      if (!await _canCloseProject() || !mounted) return;
+      _editor.clear();
+      _buildLog.start();
+      _sidebarTabs.index = 0;
+      _vmStatusRequest++;
+      _schemeRequest++;
+      _vmStatusTimer?.cancel();
+      setState(() {
+        _projectRoot = null;
+        _loadingSchemes = false;
+        _vmState = 'Unknown';
+        _failed = false;
+        _status = 'Ready';
+      });
+      widget.onLauncherChanged?.call(true);
+    } catch (error) {
+      _error('$error');
+    } finally {
+      if (mounted) setState(() => _closingProject = false);
+    }
+  }
+
+  String _baseName(String path) =>
+      path
+          .split(Platform.pathSeparator)
+          .where((part) => part.isNotEmpty)
+          .lastOrNull ??
+      path;
+
+  bool _isXcodeContainer(String target) =>
+      target.endsWith('.xcodeproj') || target.endsWith('.xcworkspace');
+
+  String _xcodeTargetFlag(String target) =>
+      target.endsWith('.xcworkspace') ? '--workspace' : '--project';
+
+  void _setSchemeChoices(Iterable<String> names) {
+    _schemes = names.toSet().toList()..sort();
+    if (_manualScheme || _schemes.contains(_scheme.text)) return;
+    _scheme.text = !_flutter && _schemes.length == 1 ? _schemes.single : '';
+  }
+
+  Future<void> _refreshSchemes({bool refresh = false}) async {
+    final root = _projectRoot;
+    if (root == null) return;
+    final flutter = _flutter;
+    final target = _target.text.trim();
+    final askXcode = refresh && !flutter;
+    if (askXcode && !_isXcodeContainer(target)) {
+      _error('Choose an Xcode project or workspace in Project settings.');
+      return;
+    }
+    final request = ++_schemeRequest;
+    setState(() => _loadingSchemes = true);
+    try {
+      final shared = await readSharedSchemes(
+        root,
+        flutter: flutter,
+        xcodeTarget: flutter ? null : target,
+      );
+      if (!mounted || request != _schemeRequest) return;
+      if (!askXcode) {
+        setState(() {
+          _setSchemeChoices(shared);
+          if (refresh) {
+            _failed = false;
+            _status = 'Build schemes refreshed.';
+          }
+        });
+        return;
+      }
+
+      final code = await _action(
+        ['schemes', '--source', root, _xcodeTargetFlag(target), target],
+        'Finding Xcode schemes…',
+        (output) {
+          final listed = (jsonDecode(output) as List<dynamic>).cast<String>();
+          _setSchemeChoices([...shared, ...listed]);
+          return _schemes.isEmpty
+              ? 'No build schemes found.'
+              : 'Build schemes refreshed.';
+        },
+      );
+      if (code != 0 && mounted && request == _schemeRequest) {
+        setState(() => _setSchemeChoices([..._schemes, ...shared]));
+      }
+    } catch (_) {
+      if (mounted && request == _schemeRequest) {
+        _error('Could not read the project schemes.');
+      }
+    } finally {
+      if (mounted && request == _schemeRequest) {
+        setState(() => _loadingSchemes = false);
+      }
+    }
+  }
+
+  Future<bool> _canCloseProject() async {
+    if (!_editor.hasUnsavedChanges) return true;
+    final choice = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.tr('Save changes before closing the project?')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(context.tr('Cancel')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(context.tr('Discard changes')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(context.tr('Save and close')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return false;
+    if (choice) await _editor.saveAll();
+    return true;
   }
 
   void _error(String message) {
@@ -325,6 +663,7 @@ class _WorkspaceState extends State<Workspace> {
       _busy = true;
       _failed = false;
       _status = pending;
+      _waitingForLogin = false;
     });
     if (captureBuildOutput) _buildLog.start();
     try {
@@ -343,7 +682,14 @@ class _WorkspaceState extends State<Workspace> {
             if (!mounted) return;
             final event = parsePomeOutput(line);
             if (event.progress case final message?) {
-              setState(() => _status = message);
+              setState(() {
+                _status = message;
+                _waitingForLogin =
+                    message == 'Waiting for the macOS desktop sign-in';
+                if (captureBuildOutput && message != 'Packing project source') {
+                  _packingSource = false;
+                }
+              });
             }
             if (event.entry case final entry?) {
               if (entry.message.startsWith('pome:')) {
@@ -368,7 +714,37 @@ class _WorkspaceState extends State<Workspace> {
     } finally {
       if (mounted) {
         await _refreshVM();
-        if (mounted) setState(() => _busy = false);
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _waitingForLogin = false;
+          });
+        }
+      }
+    }
+  }
+
+  Future<void> _openMacOSConsole() async {
+    if (_openingConsole || _stoppingVM) return;
+    setState(() => _openingConsole = true);
+    try {
+      final result = await runPome(['vm', 'console']);
+      if (!mounted) return;
+      if (result.exitCode != 0) {
+        final message = (result.stderr as String).trim();
+        _notice(message.isEmpty ? 'macOS command failed.' : message);
+      } else if (!_busy) {
+        setState(() {
+          _failed = false;
+          _status = 'macOS console opened.';
+        });
+      }
+    } catch (error) {
+      if (mounted) _notice('$error');
+    } finally {
+      if (mounted) {
+        setState(() => _openingConsole = false);
+        if (!_busy) await _refreshVM();
       }
     }
   }
@@ -516,45 +892,124 @@ class _WorkspaceState extends State<Workspace> {
     });
   }
 
-  void _runProject({required bool launch}) {
-    final source = _source.text.trim();
+  Future<void> _runProject({required bool launch}) async {
+    if (_busy ||
+        _startingBuild ||
+        _openingProject ||
+        _loadingSchemes ||
+        _editor.isSaving) {
+      return;
+    }
+    final source = _projectRoot;
     final target = _target.text.trim();
-    final scheme = _scheme.text.trim();
-    if (source.isEmpty || !Directory(source).existsSync()) {
+    final flutter = _flutter;
+    if (source == null || !Directory(source).existsSync()) {
       _error('Choose an existing project folder.');
       return;
     }
-    if (!_flutter &&
-        (!(target.endsWith('.xcodeproj') || target.endsWith('.xcworkspace')) ||
-            scheme.isEmpty)) {
-      _error('Enter an Xcode project or workspace and its shared scheme.');
+    if (!flutter && !_isXcodeContainer(target)) {
+      _error('Choose an Xcode project or workspace in Project settings.');
       return;
     }
-    _action(
-      [
-        launch ? 'run' : 'build',
-        '--source',
-        source,
-        if (_flutter) '--flutter',
-        if (!_flutter) ...[
-          target.endsWith('.xcworkspace') ? '--workspace' : '--project',
-          target,
-          '--scheme',
-          scheme,
+    if (!flutter && _scheme.text.trim().isEmpty && _schemes.isEmpty) {
+      await _refreshSchemes(refresh: true);
+      if (!mounted ||
+          _projectRoot != source ||
+          _target.text.trim() != target ||
+          _flutter != flutter ||
+          _failed ||
+          _schemes.isEmpty) {
+        return;
+      }
+    }
+    final scheme = _scheme.text.trim();
+    if (!flutter && scheme.isEmpty) {
+      _error('Choose a scheme on the toolbar.');
+      return;
+    }
+    setState(() {
+      _startingBuild = true;
+      _packingSource = true;
+    });
+    try {
+      await _editor.saveAll();
+      if (!mounted) return;
+      _buildStartedAt = DateTime.now();
+      await _action(
+        [
+          launch ? 'run' : 'build',
+          '--source',
+          source,
+          if (flutter) ...[
+            '--flutter',
+            if (scheme.isNotEmpty) ...['--flavor', scheme],
+          ],
+          if (!flutter) ...[
+            _xcodeTargetFlag(target),
+            target,
+            '--scheme',
+            scheme,
+          ],
+          if (_device != null) ...['--device', _device!],
         ],
-        if (_device != null) ...['--device', _device!],
-      ],
-      'Preparing project…',
-      (output) {
-        if (!launch) return 'iOS build succeeded.';
-        final result = jsonDecode(output) as Map<String, dynamic>;
-        final device = result['device'] as Map<String, dynamic>;
-        _lastRunDevice = device['udid'] as String?;
-        _lastRunDeviceName = device['name'] as String?;
-        return 'Opened ${result['bundleId']} on ${device['name']}.';
-      },
-      captureBuildOutput: true,
-    );
+        'Preparing project…',
+        (output) {
+          if (!launch) return 'iOS build succeeded.';
+          final result = jsonDecode(output) as Map<String, dynamic>;
+          final device = result['device'] as Map<String, dynamic>;
+          _lastRunDevice = device['udid'] as String?;
+          _lastRunDeviceName = device['name'] as String?;
+          return 'Opened ${result['bundleId']} on ${device['name']}.';
+        },
+        captureBuildOutput: true,
+      );
+    } catch (error) {
+      _error('$error');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _startingBuild = false;
+          _packingSource = false;
+        });
+      }
+    }
+  }
+
+  void _notice(String message) {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(content: Text(context.message(message))));
+  }
+
+  Future<void> _openFile(String path, {int? line, int? column}) async {
+    final root = _projectRoot;
+    if (root == null || _openingProject) return;
+    try {
+      final result = await _editor.open(
+        root,
+        path,
+        line: line,
+        column: column,
+        snapshotStartedAt: line == null ? null : _buildStartedAt,
+      );
+      if (mounted &&
+          root == _projectRoot &&
+          result == ProjectOpenResult.stale) {
+        _notice(
+          'This file changed after the build. Build again for current locations.',
+        );
+      }
+    } catch (error) {
+      if (mounted && root == _projectRoot) _notice('$error');
+    }
+  }
+
+  void _openLocation(BuildLogEntry entry) {
+    final path = entry.relativeFile;
+    final line = entry.line;
+    if (path != null && line != null && line > 0) {
+      _openFile(path, line: line, column: entry.column);
+    }
   }
 
   Future<void> _openSimulatorWindow() async {
@@ -585,170 +1040,251 @@ class _WorkspaceState extends State<Workspace> {
     ],
   );
 
-  Widget _project({required bool scrollable}) {
+  Widget _kindField(bool flutter, void Function(bool)? onChanged) {
     final colors = GlassPalette.of(context);
-    final form = Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _sectionHeading(Icons.folder_outlined, 'Project'),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _source,
-                  enabled: !_busy,
-                  decoration: InputDecoration(
-                    labelText: context.tr('Project folder'),
-                  ),
+    return SegmentedButton<bool>(
+      segments: const [
+        ButtonSegment(
+          value: true,
+          icon: FlutterLogo(size: 16),
+          label: Text('Flutter'),
+        ),
+        ButtonSegment(
+          value: false,
+          icon: Icon(Icons.code_rounded, size: 17),
+          label: Text('Xcode'),
+        ),
+      ],
+      selected: {flutter},
+      expandedInsets: EdgeInsets.zero,
+      showSelectedIcon: false,
+      style: ButtonStyle(
+        side: WidgetStatePropertyAll(BorderSide(color: colors.hairline)),
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? Color.alphaBlend(
+                  colors.accent.withValues(alpha: 0.10),
+                  colors.surface,
+                )
+              : colors.well,
+        ),
+        foregroundColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? colors.accent
+              : colors.muted,
+        ),
+      ),
+      onSelectionChanged: onChanged == null
+          ? null
+          : (value) => onChanged(value.single),
+    );
+  }
+
+  Widget _launcher() => ProjectLauncher(
+    recent: _recent,
+    acrylic:
+        DesktopWindow.acrylicOf(context) &&
+        AppearancePreferences.of(context).acrylic,
+    loadingRecents: _loadingRecent,
+    busy: _choosingProject || _openingProject || _closingProject,
+    error: _failed ? _status : null,
+    version: widget.version,
+    onCreate: _createProject,
+    onBrowse: _chooseProject,
+    onClone: _cloneProject,
+    onOpenPath: _openProject,
+    onOpenRecent: (project) => _openProject(project.path, fromRecent: true),
+    onRemoveRecent: (project) => _updateRecent(
+      () => _recentProjects.remove(project.path),
+      'Could not update recent projects.',
+    ),
+  );
+  Future<void> _configureProject() async {
+    var flutter = _flutter;
+    var target = _target.text;
+    var scheme = _flutter ? '' : _scheme.text;
+    var schemeEdited = false;
+    final apply = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(context.tr('Project settings')),
+          scrollable: true,
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _kindField(
+                  flutter,
+                  (value) => setDialogState(() => flutter = value),
                 ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                onPressed: _busy ? null : _chooseProject,
-                child: Text(context.tr('Browse…')),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          SegmentedButton<bool>(
-            segments: const [
-              ButtonSegment(
-                value: true,
-                icon: FlutterLogo(size: 16),
-                label: Text('Flutter'),
-              ),
-              ButtonSegment(
-                value: false,
-                icon: Icon(Icons.code_rounded, size: 17),
-                label: Text('Xcode'),
-              ),
-            ],
-            selected: {_flutter},
-            expandedInsets: EdgeInsets.zero,
-            showSelectedIcon: false,
-            style: ButtonStyle(
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              visualDensity: VisualDensity.standard,
-              minimumSize: const WidgetStatePropertyAll(Size(0, 34)),
-              side: WidgetStatePropertyAll(BorderSide(color: colors.hairline)),
-              shape: WidgetStatePropertyAll(
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-              ),
-              backgroundColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.selected)
-                    ? Color.alphaBlend(
-                        colors.accent.withValues(alpha: 0.10),
-                        colors.surface,
-                      )
-                    : colors.well,
-              ),
-              foregroundColor: WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.disabled)) return colors.muted;
-                return states.contains(WidgetState.selected)
-                    ? colors.accent
-                    : colors.muted;
-              }),
+                if (!flutter) ...[
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    initialValue: target,
+                    onChanged: (value) => target = value,
+                    decoration: InputDecoration(
+                      labelText: context.tr('Project or workspace path'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    initialValue: scheme,
+                    onChanged: (value) {
+                      scheme = value;
+                      schemeEdited = true;
+                    },
+                    decoration: InputDecoration(
+                      labelText: context.tr('Shared scheme'),
+                    ),
+                  ),
+                ],
+              ],
             ),
-            onSelectionChanged: _busy
-                ? null
-                : (value) => setState(() => _flutter = value.single),
           ),
-          AnimatedSize(
-            duration: motionDuration(context, 180),
-            alignment: Alignment.topCenter,
-            curve: Curves.easeOutCubic,
-            child: _flutter
-                ? const SizedBox.shrink()
-                : Column(
-                    children: [
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: _target,
-                        enabled: !_busy,
-                        decoration: InputDecoration(
-                          labelText: context.tr('Project or workspace path'),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: _scheme,
-                        enabled: !_busy,
-                        decoration: InputDecoration(
-                          labelText: context.tr('Shared scheme'),
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 16),
-            child: Divider(height: 1),
-          ),
-          _sectionHeading(Icons.phone_iphone_rounded, 'iPhone Simulator'),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(child: _deviceField()),
-              const SizedBox(width: 8),
-              Tooltip(
-                message: context.tr('Refresh devices'),
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size(40, 40),
-                  ),
-                  onPressed: _busy ? null : _findDevices,
-                  child: const Icon(Icons.refresh_rounded, size: 18),
-                ),
-              ),
-            ],
-          ),
-          if (scrollable) const Spacer(),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 16),
-            child: Divider(height: 1),
-          ),
-          FilledButton.icon(
-            onPressed: _busy ? null : () => _runProject(launch: true),
-            icon: const Icon(Icons.play_arrow_rounded, size: 21),
-            label: Text(context.tr('Run on iPhone')),
-          ),
-          const SizedBox(height: 4),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : () => _runProject(launch: false),
-            icon: const Icon(Icons.build_outlined, size: 16),
-            label: Text(context.tr('Build iOS')),
-          ),
-          const SizedBox(height: 4),
-          OutlinedButton.icon(
-            onPressed: _stoppingVM ? null : _openSimulatorWindow,
-            icon: const Icon(Icons.open_in_new_rounded, size: 16),
-            label: Text(context.tr('Open Simulator Window')),
-          ),
-          const SizedBox(height: 2),
-          TextButton.icon(
-            onPressed: _busy
-                ? null
-                : () => _action(
-                    ['xcode'],
-                    'Opening Xcode…',
-                    (_) => 'Xcode opened.',
-                  ),
-            icon: const Icon(Icons.code_rounded, size: 17),
-            label: Text(context.tr('Open Xcode')),
-          ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(context.tr('Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(context.tr('Apply')),
+            ),
+          ],
+        ),
       ),
     );
+    if (!mounted || apply != true) return;
+    final scopeChanged =
+        _flutter != flutter ||
+        (!flutter && _target.text.trim() != target.trim());
+    setState(() {
+      _flutter = flutter;
+      _target.text = target;
+      if (scopeChanged) {
+        _schemes = [];
+        _scheme.clear();
+        _manualScheme = false;
+      }
+      if (!flutter && schemeEdited) {
+        _scheme.text = scheme.trim();
+        _manualScheme = _scheme.text.isNotEmpty;
+      }
+    });
+    await _refreshSchemes();
+  }
+
+  Widget _toolbar(String root) {
+    final available =
+        !_busy &&
+        !_openingProject &&
+        !_closingProject &&
+        !_startingBuild &&
+        !_openingConsole;
+    final canChooseScheme = available && !_loadingSchemes;
     return GlassPanel(
-      child: scrollable
-          ? CustomScrollView(
-              slivers: [SliverFillRemaining(hasScrollBody: false, child: form)],
-            )
-          : form,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        child: Wrap(
+          spacing: 7,
+          runSpacing: 3,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Tooltip(
+              message: context.tr('Open project launcher'),
+              child: OutlinedButton.icon(
+                onPressed: available ? _returnToLauncher : null,
+                icon: const Icon(Icons.folder_open_outlined, size: 18),
+                label: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 160),
+                  child: Text(_baseName(root), overflow: TextOverflow.ellipsis),
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: context.tr('Project settings'),
+              onPressed: available ? _configureProject : null,
+              icon: const Icon(Icons.tune_rounded, size: 19),
+            ),
+            IconButton(
+              tooltip: context.tr(
+                _showFiles ? 'Hide project sidebar' : 'Show project sidebar',
+              ),
+              onPressed: () => setState(() => _showFiles = !_showFiles),
+              icon: const Icon(Icons.view_sidebar_outlined, size: 19),
+            ),
+            SizedBox(width: 200, child: _deviceField()),
+            IconButton(
+              tooltip: context.tr('Refresh devices'),
+              onPressed: available ? _findDevices : null,
+              icon: const Icon(Icons.refresh_rounded, size: 19),
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 174,
+                  child: SchemePicker(
+                    schemes: _schemes,
+                    selected: _flutter || _scheme.text.isNotEmpty
+                        ? _scheme.text
+                        : null,
+                    flutter: _flutter,
+                    loading: _loadingSchemes,
+                    onChanged: canChooseScheme
+                        ? (value) => setState(() {
+                            _scheme.text = value;
+                            _manualScheme =
+                                !_flutter && !_schemes.contains(value);
+                          })
+                        : null,
+                  ),
+                ),
+                IconButton(
+                  tooltip: context.tr('Refresh schemes'),
+                  onPressed: canChooseScheme
+                      ? () => _refreshSchemes(refresh: true)
+                      : null,
+                  icon: const Icon(Icons.refresh_rounded, size: 19),
+                ),
+              ],
+            ),
+            OutlinedButton.icon(
+              onPressed: canChooseScheme
+                  ? () => _runProject(launch: false)
+                  : null,
+              icon: const Icon(Icons.build_outlined, size: 16),
+              label: Text(context.tr('Build iOS')),
+            ),
+            FilledButton.icon(
+              onPressed: canChooseScheme
+                  ? () => _runProject(launch: true)
+                  : null,
+              icon: const Icon(Icons.play_arrow_rounded, size: 19),
+              label: Text(context.tr('Run on iPhone')),
+            ),
+            IconButton(
+              tooltip: context.tr('Open Simulator Window'),
+              onPressed: _stoppingVM ? null : _openSimulatorWindow,
+              icon: const Icon(Icons.phone_iphone_rounded, size: 19),
+            ),
+            IconButton(
+              tooltip: context.tr('Open Xcode'),
+              onPressed: !available
+                  ? null
+                  : () => _action(
+                      ['xcode'],
+                      'Opening Xcode…',
+                      (_) => 'Xcode opened.',
+                    ),
+              icon: const Icon(Icons.code_rounded, size: 19),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -800,8 +1336,10 @@ class _WorkspaceState extends State<Workspace> {
         children: [
           Expanded(
             child: BuildConsole(
+              key: _consoleKey,
               log: _buildLog,
               heading: _sectionHeading(Icons.terminal_rounded, 'Build output'),
+              onOpenLocation: _openLocation,
             ),
           ),
           if (_busy)
@@ -893,7 +1431,7 @@ class _WorkspaceState extends State<Workspace> {
     final heading = Text(
       context.tr('Workspace'),
       style: TextStyle(
-        fontSize: narrow ? 30 : 38,
+        fontSize: narrow ? 23 : 25,
         height: 1.1,
         fontWeight: FontWeight.w700,
         letterSpacing: -1.45,
@@ -906,18 +1444,18 @@ class _WorkspaceState extends State<Workspace> {
       children: [
         _vmStatus(),
         OutlinedButton.icon(
-          onPressed: _busy
+          onPressed:
+              _openingConsole ||
+                  _stoppingVM ||
+                  (_busy && !_waitingForLogin && _vmState != 'running')
               ? null
-              : () => _action(
-                  ['vm', 'console'],
-                  'Opening macOS console…',
-                  (_) => 'macOS console opened.',
-                ),
+              : _openMacOSConsole,
           icon: const Icon(Icons.desktop_windows_outlined, size: 16),
           label: Text(context.tr('Open macOS Console')),
         ),
         OutlinedButton.icon(
-          onPressed: _busy || _stoppingVM || _vmState != 'running'
+          onPressed:
+              _busy || _openingConsole || _stoppingVM || _vmState != 'running'
               ? null
               : _stopVM,
           icon: const Icon(Icons.power_settings_new_rounded, size: 16),
@@ -940,50 +1478,135 @@ class _WorkspaceState extends State<Workspace> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.transparent,
-    body: LayoutBuilder(
-      builder: (context, constraints) {
-        final compact =
-            constraints.maxWidth < 740 || constraints.maxHeight < 410;
-        final heading = _header(narrow: constraints.maxWidth < 580);
-        if (compact) {
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
-            children: [
-              heading,
-              const SizedBox(height: 14),
-              _project(scrollable: false),
-              const SizedBox(height: 14),
-              SizedBox(height: 340, child: _output()),
-            ],
-          );
-        }
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(30, 24, 30, 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              heading,
-              const SizedBox(height: 20),
-              Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SizedBox(
-                      width: constraints.maxWidth >= 1000 ? 368 : 320,
-                      child: _project(scrollable: true),
-                    ),
-                    const SizedBox(width: 17),
-                    Expanded(child: _output()),
-                  ],
-                ),
-              ),
+  Widget _projectSidebar(String root) {
+    final colors = GlassPalette.of(context);
+    return GlassPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TabBar(
+            controller: _sidebarTabs,
+            labelPadding: const EdgeInsets.symmetric(horizontal: 3),
+            labelStyle: const TextStyle(fontSize: 12),
+            labelColor: colors.accent,
+            unselectedLabelColor: colors.muted,
+            dividerColor: colors.hairline,
+            indicatorColor: colors.accent,
+            tabs: [
+              Tab(text: context.tr('Files')),
+              Tab(text: context.tr('Dependencies')),
             ],
           ),
+          Expanded(
+            child: ListenableBuilder(
+              listenable: _sidebarTabs,
+              builder: (context, child) => IndexedStack(
+                index: _sidebarTabs.index,
+                children: [
+                  child!,
+                  if (_sidebarTabs.index == 1)
+                    DependenciesPanel(
+                      root: root,
+                      flutter: _flutter,
+                      xcodeTarget: _flutter ? null : _target.text.trim(),
+                    )
+                  else
+                    const SizedBox.shrink(),
+                ],
+              ),
+              child: ListenableBuilder(
+                listenable: _editor,
+                builder: (context, child) => ProjectTree(
+                  root: root,
+                  selected: _editor.selectedPath,
+                  onOpen: _openFile,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _editorPanel() => GlassPanel(
+    child: ProjectEditor(controller: _editor, saveEnabled: !_packingSource),
+  );
+
+  Widget _workspaceArea(String root) => LayoutBuilder(
+    builder: (context, constraints) {
+      final content = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: _editorPanel()),
+          const SizedBox(height: 9),
+          SizedBox(
+            height: (constraints.maxHeight * .37)
+                .clamp(220.0, 360.0)
+                .toDouble(),
+            child: _output(),
+          ),
+        ],
+      );
+      if (!_showFiles) return content;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: (constraints.maxWidth * .22).clamp(175.0, 290.0).toDouble(),
+            child: _projectSidebar(root),
+          ),
+          const SizedBox(width: 9),
+          Expanded(child: content),
+        ],
+      );
+    },
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final root = _projectRoot;
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: root == null ? _launcher() : _workspace(root),
+    );
+  }
+
+  Widget _workspace(String root) => LayoutBuilder(
+    builder: (context, constraints) {
+      final compact = constraints.maxWidth < 700 || constraints.maxHeight < 545;
+      final heading = _header(narrow: constraints.maxWidth < 580);
+      if (compact) {
+        return ListView(
+          padding: const EdgeInsets.all(10),
+          children: [
+            heading,
+            const SizedBox(height: 8),
+            _toolbar(root),
+            const SizedBox(height: 8),
+            if (_showFiles) ...[
+              SizedBox(height: 210, child: _projectSidebar(root)),
+              const SizedBox(height: 8),
+            ],
+            SizedBox(height: 340, child: _editorPanel()),
+            const SizedBox(height: 8),
+            SizedBox(height: 300, child: _output()),
+          ],
         );
-      },
-    ),
+      }
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            heading,
+            const SizedBox(height: 8),
+            _toolbar(root),
+            const SizedBox(height: 8),
+            Expanded(child: _workspaceArea(root)),
+          ],
+        ),
+      );
+    },
   );
 }

@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
 const guestProgressPrefix = "POME_STAGE "
+const guestSourceRootPrefix = "POME_SOURCE_ROOT "
 
 var guestStages = map[string]string{
 	"upload":  "Uploading project source to macOS",
 	"pods":    "Installing CocoaPods dependencies",
+	"schemes": "Finding Xcode schemes",
 	"build":   "Building the iOS app",
 	"boot":    "Waiting for the iPhone Simulator to boot",
 	"install": "Installing the app on the iPhone Simulator",
@@ -45,6 +48,8 @@ type guestLog struct {
 	compileLine   string
 	compileTarget string
 	compileSource string
+	sourceRoots   []string
+	sourceFiles   map[string]struct{}
 }
 
 func (log *guestLog) Write(p []byte) (int, error) {
@@ -73,6 +78,12 @@ func (log *guestLog) flush() error {
 
 func (log *guestLog) writeLine(raw []byte) error {
 	line := string(bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\r'}))
+	if roots, ok := strings.CutPrefix(line, guestSourceRootPrefix); ok && log.stage == "upload" {
+		if log.app.events && log.sourceRoots == nil {
+			log.sourceRoots = parseGuestSourceRoots(roots)
+		}
+		return nil
+	}
 	if stage, ok := strings.CutPrefix(line, guestProgressPrefix); ok {
 		if message, ok := guestStages[stage]; ok {
 			log.stage = stage
@@ -90,14 +101,59 @@ func (log *guestLog) writeLine(raw []byte) error {
 }
 
 type buildLogEvent struct {
-	Type     string `json:"type"`
-	Source   string `json:"source"`
-	Severity string `json:"severity"`
-	Message  string `json:"message"`
-	Target   string `json:"target,omitempty"`
-	File     string `json:"file,omitempty"`
-	Line     int    `json:"line,omitempty"`
-	Column   int    `json:"column,omitempty"`
+	Type         string `json:"type"`
+	Source       string `json:"source"`
+	Severity     string `json:"severity"`
+	Message      string `json:"message"`
+	Target       string `json:"target,omitempty"`
+	File         string `json:"file,omitempty"`
+	RelativeFile string `json:"relativeFile,omitempty"`
+	Line         int    `json:"line,omitempty"`
+	Column       int    `json:"column,omitempty"`
+}
+
+func parseGuestSourceRoots(payload string) []string {
+	roots := make([]string, 0, 2)
+	logical, physical, ok := strings.Cut(payload, "\t")
+	if !ok || strings.Contains(physical, "\t") {
+		return roots
+	}
+	for _, root := range []string{logical, physical} {
+		if !path.IsAbs(root) {
+			continue
+		}
+		root = canonicalGuestPath(root)
+		if path.Base(root) == "source" && strings.HasPrefix(path.Base(path.Dir(root)), "pome-build.") {
+			if len(roots) == 0 || roots[0] != root {
+				roots = append(roots, root)
+			}
+		}
+	}
+	return roots
+}
+
+func canonicalGuestPath(file string) string {
+	file = path.Clean(file)
+	// macOS can report paths below /var and /tmp with or without /private.
+	if strings.HasPrefix(file, "/private/var/") || strings.HasPrefix(file, "/private/tmp/") {
+		return strings.TrimPrefix(file, "/private")
+	}
+	return file
+}
+
+func (log *guestLog) relativeFile(file string) string {
+	if !path.IsAbs(file) || strings.HasSuffix(file, "/..") || strings.Contains(file, "/../") {
+		return ""
+	}
+	file = canonicalGuestPath(file)
+	for _, root := range log.sourceRoots {
+		if relative, ok := strings.CutPrefix(file, root+"/"); ok {
+			if _, included := log.sourceFiles[relative]; included {
+				return relative
+			}
+		}
+	}
+	return ""
 }
 
 var (
@@ -144,6 +200,7 @@ func (log *guestLog) classify(raw string) buildLogEvent {
 	if event.Source == "xcode" || event.Source == "flutter" {
 		log.classifyXcode(&event, line)
 	}
+	event.RelativeFile = log.relativeFile(event.File)
 	return event
 }
 

@@ -16,16 +16,35 @@ class DesktopWindow extends StatefulWidget {
     required this.navigator,
     required this.maximized,
     required this.maximizeHovered,
+    required this.launcher,
     required this.child,
   });
 
   final GlobalKey<NavigatorState> navigator;
   final bool maximized;
   final bool maximizeHovered;
+  final bool launcher;
   final Widget child;
+
+  static void showSettings(BuildContext context) =>
+      context.findAncestorStateOfType<_DesktopWindowState>()?._toggleSettings();
+
+  static bool acrylicOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_DesktopAcrylic>()?.enabled ??
+      false;
 
   @override
   State<DesktopWindow> createState() => _DesktopWindowState();
+}
+
+class _DesktopAcrylic extends InheritedWidget {
+  const _DesktopAcrylic({required this.enabled, required super.child});
+
+  final bool enabled;
+
+  @override
+  bool updateShouldNotify(_DesktopAcrylic oldWidget) =>
+      enabled != oldWidget.enabled;
 }
 
 class _DesktopWindowState extends State<DesktopWindow> {
@@ -46,6 +65,14 @@ class _DesktopWindowState extends State<DesktopWindow> {
     if (_backdrop != backdrop) {
       _backdrop = backdrop;
       _updateBackdrop(backdrop);
+    }
+  }
+
+  @override
+  void didUpdateWidget(DesktopWindow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.launcher != oldWidget.launcher) {
+      windowChannel.invokeMethod<void>('setLauncherMode', widget.launcher);
     }
   }
 
@@ -125,77 +152,80 @@ class _DesktopWindowState extends State<DesktopWindow> {
     final palette = GlassPalette.of(context);
     return WorkspaceBackdrop(
       acrylic: _acrylic,
+      launcher: widget.launcher,
       child: Column(
         children: [
-          Material(
-            // The extended Windows frame can have a different tint at the top.
-            color: palette.surface,
-            child: DecoratedBox(
-              position: DecorationPosition.foreground,
-              decoration: BoxDecoration(
-                border: Border(bottom: BorderSide(color: palette.hairline)),
-              ),
-              child: SizedBox(
-                height: _height,
-                child: Row(
-                  children: [
-                    const SizedBox(width: 12),
-                    const IconTile(
-                      Icons.layers_rounded,
-                      prominent: true,
-                      size: 21,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'PomeCode',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 13,
-                          color: palette.ink,
+          if (!widget.launcher)
+            Material(
+              color: palette.surface,
+              child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: palette.hairline)),
+                ),
+                child: SizedBox(
+                  height: _height,
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 12),
+                      const IconTile(
+                        Icons.layers_rounded,
+                        prominent: true,
+                        size: 21,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'PomeCode',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                            color: palette.ink,
+                          ),
                         ),
                       ),
-                    ),
-                    _button(
-                      icon: Icons.settings_outlined,
-                      label: context.tr('Settings'),
-                      highlight: palette.well,
-                      hovered: _settings != null,
-                      onPressed: _toggleSettings,
-                    ),
-                    _button(
-                      icon: Icons.remove_rounded,
-                      label: context.tr('Minimize'),
-                      onPressed: () =>
-                          windowChannel.invokeMethod<void>('minimize'),
-                    ),
-                    _button(
-                      icon: widget.maximized
-                          ? Icons.filter_none_rounded
-                          : Icons.crop_square_rounded,
-                      label: context.tr(
-                        widget.maximized ? 'Restore' : 'Maximize',
+                      _button(
+                        icon: Icons.settings_outlined,
+                        label: context.tr('Settings'),
+                        highlight: palette.well,
+                        hovered: _settings != null,
+                        onPressed: _toggleSettings,
                       ),
-                      onPressed: () =>
-                          windowChannel.invokeMethod<void>('toggleMaximize'),
-                      highlight: palette.well,
-                      hovered: widget.maximizeHovered,
-                    ),
-                    _button(
-                      icon: Icons.close_rounded,
-                      label: context.tr('Close'),
-                      onPressed: () =>
-                          windowChannel.invokeMethod<void>('close'),
-                      highlight: Theme.of(context).colorScheme.error,
-                    ),
-                  ],
+                      _button(
+                        icon: Icons.remove_rounded,
+                        label: context.tr('Minimize'),
+                        onPressed: () =>
+                            windowChannel.invokeMethod<void>('minimize'),
+                      ),
+                      _button(
+                        icon: widget.maximized
+                            ? Icons.filter_none_rounded
+                            : Icons.crop_square_rounded,
+                        label: context.tr(
+                          widget.maximized ? 'Restore' : 'Maximize',
+                        ),
+                        onPressed: () =>
+                            windowChannel.invokeMethod<void>('toggleMaximize'),
+                        highlight: palette.well,
+                        hovered: widget.maximizeHovered,
+                      ),
+                      _button(
+                        icon: Icons.close_rounded,
+                        label: context.tr('Close'),
+                        onPressed: () =>
+                            windowChannel.invokeMethod<void>('close'),
+                        highlight: Theme.of(context).colorScheme.error,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
+          Expanded(
+            child: _DesktopAcrylic(enabled: _acrylic, child: widget.child),
           ),
-          Expanded(child: widget.child),
         ],
       ),
     );

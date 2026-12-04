@@ -1,10 +1,17 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pomecode_desktop/appearance.dart';
+import 'package:pomecode_desktop/build_console.dart';
 import 'package:pomecode_desktop/desktop_window.dart';
 import 'package:pomecode_desktop/main.dart';
+import 'package:pomecode_desktop/recent_projects.dart';
+import 'package:pomecode_desktop/scheme_picker.dart';
 import 'package:pomecode_desktop/settings_view.dart';
+
+import 'launcher_test_support.dart';
 
 void main() {
   testWidgets(
@@ -25,27 +32,32 @@ void main() {
         },
       );
       await tester.pumpWidget(
-        const PomeCode(
+        PomeCode(
           initialAppearance: ThemeMode.dark,
           initialTransparency: 64,
           initialPanelOpacity: 78,
+          recentProjects: RecentProjectsStore(),
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Settings'));
+      await openLauncherSettings(tester);
       await tester.pumpAndSettle();
       final sliders = find.byType(Slider);
       double windowTint() {
         final backdrop = find.byType(WorkspaceBackdrop).first;
-        final box = tester.widget<DecoratedBox>(
+        final box = tester.widget<ColoredBox>(
           find
-              .descendant(of: backdrop, matching: find.byType(DecoratedBox))
+              .descendant(of: backdrop, matching: find.byType(ColoredBox))
               .first,
         );
-        return ((box.decoration as BoxDecoration).gradient as RadialGradient)
-            .colors
-            .last
-            .a;
+        return box.color.a;
+      }
+
+      double paneOpacity(String label) {
+        final panel = find
+            .ancestor(of: find.text(label), matching: find.byType(ColoredBox))
+            .first;
+        return tester.widget<ColoredBox>(panel).color.a;
       }
 
       double dialogTint() {
@@ -62,6 +74,8 @@ void main() {
             .a;
       }
 
+      expect(paneOpacity('PomeCode'), closeTo(0.78, 0.001));
+      expect(paneOpacity('No Recent Projects'), closeTo(0.39, 0.001));
       expect(windowTint(), closeTo(0.36, 0.001));
       expect(dialogTint(), closeTo(0.78, 0.001));
       final first = await tester.startGesture(tester.getCenter(sliders.first));
@@ -80,6 +94,8 @@ void main() {
       await second.moveBy(const Offset(-70, 0));
       await tester.pump();
       final opacity = tester.widget<Slider>(sliders.last).value.round();
+      expect(paneOpacity('PomeCode'), closeTo(opacity / 100, 0.001));
+      expect(paneOpacity('No Recent Projects'), closeTo(opacity / 200, 0.001));
       expect(dialogTint(), closeTo(opacity / 100, 0.001));
       expect(windowTint(), closeTo(1 - transparency / 100, 0.001));
       await second.up();
@@ -101,6 +117,22 @@ void main() {
       tester.view.physicalSize = const Size(1060, 720);
       addTearDown(tester.view.reset);
       final messenger = tester.binding.defaultBinaryMessenger;
+      final fixture = Directory.systemTemp.createTempSync('pome-settings-');
+      addTearDown(() => fixture.deleteSync(recursive: true));
+      final separator = Platform.pathSeparator;
+      final project = '${fixture.path}${separator}my-project';
+      final schemes = Directory(
+        [project, 'App.xcodeproj', 'xcshareddata', 'xcschemes'].join(separator),
+      )..createSync(recursive: true);
+      File('${schemes.path}${separator}App.xcscheme')
+          .writeAsStringSync('<Scheme/>');
+      messenger.setMockMethodCallHandler(
+        filePickerChannel,
+        (call) async => call.method == 'choose' ? project : null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(filePickerChannel, null),
+      );
       final writes = <String>[];
       final backdrops = <List<dynamic>>[];
       messenger.setMockMethodCallHandler(windowChannel, (call) async {
@@ -126,11 +158,11 @@ void main() {
         }
         return null;
       });
-      await tester.pumpWidget(const PomeCode(initialAcrylic: false));
+      await tester.pumpWidget(
+        PomeCode(initialAcrylic: false, recentProjects: RecentProjectsStore()),
+      );
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField).first, 'my-project');
-      await tester.tap(find.text('Xcode'));
-      await tester.pumpAndSettle();
+      await pressLauncherButton(tester);
       await tester.tap(find.byTooltip('Settings'));
       await tester.pumpAndSettle();
       expect(find.text('Workspace'), findsOneWidget);
@@ -182,6 +214,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SettingsView), findsNothing);
       expect(find.text('my-project'), findsOneWidget);
+      expect(
+        tester.widget<SchemePicker>(find.byType(SchemePicker)).selected,
+        'App',
+      );
+      await tester.tap(find.byTooltip('Cài đặt dự án'));
+      await tester.pumpAndSettle();
       expect(find.text('Scheme dùng chung'), findsOneWidget);
     },
   );
@@ -199,9 +237,9 @@ void main() {
       windowChannel,
       (_) async => false,
     );
-    await tester.pumpWidget(const PomeCode());
+    await tester.pumpWidget(PomeCode(recentProjects: RecentProjectsStore()));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Settings'));
+    await openLauncherSettings(tester);
     await tester.pumpAndSettle();
     expect(
       ModalRoute.of(tester.element(find.byType(SettingsView)))!
@@ -211,10 +249,16 @@ void main() {
     await tester.tap(find.byTooltip('Close settings'));
     await tester.pumpAndSettle();
     expect(find.byType(SettingsView), findsNothing);
-    await tester.tap(find.byTooltip('Settings'));
+    await openLauncherSettings(tester);
     await tester.pumpAndSettle();
     await tester.tapAt(const Offset(3, 100));
     await tester.pumpAndSettle();
     expect(find.byType(SettingsView), findsNothing);
   });
+}
+
+Future<void> openLauncherSettings(WidgetTester tester) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.comma);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
 }

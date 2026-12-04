@@ -6,11 +6,19 @@ PomeCode is a Windows desktop app and CLI for building and running iOS projects 
 
 With Flutter and the Visual Studio Desktop development with C++ workload installed on Windows, run `.\build-desktop.ps1` from PowerShell. Open `PomeCode.exe` from `desktop\build\windows\x64\runner\Release`. Keep the release folder together so Flutter can load its engine and data. The script copies the Go CLI and, if needed, the local `pome.json` alongside the app.
 
-Choose a project folder, pick Flutter or Xcode, and refresh the iPhone simulator list. Use **Build iOS** to compile for the selected simulator or **Run on iPhone** to compile, install, and launch. If the Reims VM is stopped, PomeCode starts it in the background and waits for the macOS desktop over SSH. Use **Open Simulator Window** to view and control the app.
+PomeCode opens in a compact project chooser with Windows acrylic when enabled. Choose **Open Project…**, enter a folder path, or click a recent project. You can select a project folder, an Xcode project, or an Xcode workspace. PomeCode opens the editor in the workspace window and keeps the last ten selections in your Windows profile. Click the project name in the toolbar to return to the chooser. PomeCode asks how to handle any unsaved edits.
 
-In **Build output**, filter warnings and errors by source. CocoaPods installation output is separate from Xcode diagnostics for the app and the Pods targets. The complete log of the current or most recent build stays available while you refresh devices or open Xcode. Copy or save the full log for later review.
+Use **Clone Git Repository…** to enter a repository URL and choose where to save the checkout. The editor opens the new folder after the clone succeeds. This action uses Git for Windows on your PATH and its configured credential helper.
 
-For initial setup or macOS sign-in, use **Open macOS Console** beside the VM status. PomeCode starts a stopped VM with its display window or opens a Reims console for a running VM. Enter the password on the macOS screen. The CLI equivalent is `pome vm console`. **Open Xcode** opens the IDE on the macOS desktop.
+Use **Project settings** to choose Flutter or Xcode and set the Xcode project or workspace. Select the scheme and iPhone simulator on the toolbar, then use **Build iOS** to compile or **Run on iPhone** to compile, install, and launch. Both save modified editor tabs before taking the build snapshot. Use **Open Simulator Window** to view and control the app.
+
+PomeCode reads shared schemes from local Xcode project files. For native projects, **Refresh schemes** also queries `xcodebuild` on macOS, including automatically generated schemes. Flutter projects offer **Flutter default** and compatible shared iOS flavor schemes. The Xcode window can stay closed.
+
+Open **Dependencies** next to **Files** to see locked CocoaPods, Swift Package Manager, and Flutter Pub dependencies. The tab reads `Podfile.lock`, `Package.resolved`, and `pubspec.lock` from the local project and shows the path of each lockfile. Refresh the tab after updating a lockfile.
+
+In **Build output** below the editor, filter warnings and errors by source. CocoaPods installation output is separate from Xcode diagnostics for the app and the Pods targets. Click a diagnostic linked to a file in the uploaded project to open its source line. Logs keep the original path and message for generated files on macOS. The complete log of the current or most recent build stays available while you refresh devices or open Xcode. Copy or save the full log for later review.
+
+For initial setup or macOS sign-in, use **Open macOS Console** beside the VM status. PomeCode starts a stopped VM with its display window or opens a Reims console for a running VM. Enter the password on the macOS screen. If a build starts a stopped VM in the background, the console is available when PomeCode is waiting for the desktop sign-in. The CLI equivalent is `pome vm console`. **Open Xcode** opens the IDE on the macOS desktop.
 
 Closing PomeCode leaves the Reims VM running in the background. Save your work in macOS, then use **Shut down macOS** beside the VM status. The CLI equivalent is `pome vm stop`. On Windows, PomeCode tries macOS's shutdown action using the signed-in guest account when it can verify that the selected Reims process owns the configured `127.0.0.1` SSH port. This uses the default OpenSSH identities and known hosts. If the SSH request fails or the VM is still running after a brief wait, PomeCode asks Reims for a graceful shutdown. PomeCode reports success after Reims shows **stopped**. After two minutes, the desktop offers to open the console so you can check macOS for a prompt. **Force Stop** is also available at that point and can lose unsaved work.
 
@@ -113,12 +121,13 @@ For distribution, set `POME_DEVELOPER_ID_APPLICATION` and `POME_DEVELOPER_ID_INS
 .\pome.exe doctor
 .\pome.exe xcode
 .\pome.exe devices
+.\pome.exe schemes --source 'C:\Projects\Example' --project Example.xcodeproj
 .\pome.exe build --source 'C:\Projects\Example' --project Example.xcodeproj --scheme Example --device 'iPhone 17'
 .\pome.exe run --source 'C:\Projects\Example' --project Example.xcodeproj --scheme Example --device 'iPhone 17'
 .\pome.exe run --source 'C:\Projects\FlutterExample' --flutter --device 'iPhone 17'
 ```
 
-Use a shared scheme for native builds. Use `--workspace` to select an existing workspace or to name a workspace that your Podfile generates under a custom name. Choose a simulator by UDID if more than one device shares the same name. If you omit `--device`, the CLI uses the only booted iPhone or the only available iPhone. Use `--app Name.app` when the build produces multiple apps.
+Use `schemes` to list native schemes for a project or workspace. Use `--workspace` to select an existing workspace or to name a workspace that your Podfile generates under a custom name. Use `--flutter --flavor staging` to select a configured Flutter flavor for build or run. Choose a simulator by UDID if more than one device shares the same name. If you omit `--device`, the CLI uses the only booted iPhone or the only available iPhone. Use `--app Name.app` when the build produces multiple apps.
 
 Both commands upload a snapshot of the source to a temporary directory in macOS and build a Debug app for iOS Simulator. `run` also boots the simulator, installs the app, and launches it. For native projects with a `Podfile` next to the selected project or workspace, PomeCode installs Pods and builds the workspace in macOS. Flutter builds use the guest SDK and its dependency setup. Both commands write progress and build logs to stderr and the selected device and bundle ID to stdout as JSON. `vm stop` requests graceful shutdown and waits for the guest.
 

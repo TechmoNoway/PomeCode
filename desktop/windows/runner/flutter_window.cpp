@@ -144,8 +144,9 @@ void ChoosePath(HWND owner, const std::string* title, bool save_log,
 }
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             bool simulator_window)
+    : simulator_window_(simulator_window), project_(project) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -208,6 +209,19 @@ bool FlutterWindow::OnCreate() {
       &flutter::StandardMethodCodec::GetInstance());
   window.SetMethodCallHandler([this](const auto& call, auto result) {
     const auto& method = call.method_name();
+    if (method == "getAppVersion") {
+      result->Success(flutter::EncodableValue(std::string(FLUTTER_VERSION)));
+      return;
+    }
+    if (method == "setLauncherMode" && !simulator_window_) {
+      const auto* launcher = std::get_if<bool>(call.arguments());
+      if (!launcher || !SetLauncherMode(*launcher)) {
+        result->Error("launcher_mode", "Could not switch the window mode.");
+      } else {
+        result->Success();
+      }
+      return;
+    }
     if (method == "configureBackdrop") {
       const auto* args = std::get_if<flutter::EncodableList>(call.arguments());
       if (!args || args->size() != 2 || !std::holds_alternative<bool>((*args)[0]) ||

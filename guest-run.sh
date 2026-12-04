@@ -1,18 +1,27 @@
 #!/bin/sh
 set -eu
 
-kind=$1
-target_flag=$2
-target_path=$3
-scheme=$4
-device=$5
-requested_app=$6
-flutter=$7
-boot_timeout=$8
-action=$9
-detailed_logs=${10}
+if [ "$1" = schemes ]; then
+    action=schemes
+    kind=xcode
+    target_flag=$2
+    target_path=$3
+    detailed_logs=$4
+else
+    kind=$1
+    target_flag=$2
+    target_path=$3
+    scheme=$4
+    device=$5
+    requested_app=$6
+    flutter=$7
+    boot_timeout=$8
+    action=$9
+    detailed_logs=${10}
+    flavor=${11:-}
+fi
 
-# Reserve stdout for the bundle ID returned to the Windows CLI.
+# Reserve stdout for the bundle ID or scheme listing returned to the Windows CLI.
 exec 3>&1 1>&2
 
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/pome-build.XXXXXXXX")
@@ -24,6 +33,9 @@ trap 'exit 143' HUP TERM
 /usr/bin/tar -xzf - -C "$work/source"
 cd "$work/source"
 source_root=$PWD
+if [ "$detailed_logs" = true ]; then
+    printf 'POME_SOURCE_ROOT %s\t%s\n' "$source_root" "$(pwd -P)"
+fi
 
 export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
 
@@ -60,6 +72,9 @@ if [ "$kind" = flutter ]; then
     printf 'POME_STAGE build\n'
     export FLUTTER_SUPPRESS_ANALYTICS=true
     set -- build ios --debug --simulator
+    if [ -n "$flavor" ]; then
+        set -- "$@" "--flavor=$flavor"
+    fi
     if [ "$detailed_logs" = true ]; then
         set -- "$@" --verbose
     fi
@@ -82,6 +97,11 @@ else
                 exit 1
             fi
         fi
+    fi
+    if [ "$action" = schemes ]; then
+        printf 'POME_STAGE schemes\n'
+        /usr/bin/xcodebuild "$target_flag" "./$target_path" -list -json >&3
+        exit 0
     fi
     printf 'POME_STAGE build\n'
     /usr/bin/xcodebuild "$target_flag" "./$target_path" -scheme "$scheme" \

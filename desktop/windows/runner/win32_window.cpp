@@ -18,6 +18,10 @@ constexpr const wchar_t kWindowClassName[] = L"POMECODE_WIN32_WINDOW";
 constexpr int kTitleBarHeight = 42;
 constexpr int kCaptionButtonWidth = 44;
 constexpr int kCaptionButtonCount = 4;
+constexpr int kLauncherCloseArea = 42;
+constexpr DWORD kWorkspaceResizeStyle = WS_THICKFRAME | WS_MAXIMIZEBOX;
+constexpr UINT kFrameChangeFlags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
+const Win32Window::Size kLauncherSize(762, 474);
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -35,6 +39,36 @@ int ResizeBorder(UINT dpi) {
          GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
 }
 
+std::optional<RECT> WorkArea(HMONITOR monitor) {
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (!GetMonitorInfo(monitor, &info)) return std::nullopt;
+  return info.rcWork;
+}
+
+RECT CenteredBounds(HMONITOR monitor, const Win32Window::Size& size) {
+  const double scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
+  LONG width = Scale(size.width, scale);
+  LONG height = Scale(size.height, scale);
+  if (const auto work = WorkArea(monitor)) {
+    const LONG available_width = work->right - work->left;
+    const LONG available_height = work->bottom - work->top;
+    width = std::min(width, available_width);
+    height = std::min(height, available_height);
+    const LONG left = work->left + (available_width - width) / 2;
+    const LONG top = work->top + (available_height - height) / 2;
+    return {left, top, left + width, top + height};
+  }
+  return {0, 0, width, height};
+}
+
+void ConfigureWindowCorners(HWND window, bool launcher) {
+  // Use public DWM values so older SDKs can still compile this runner.
+  constexpr DWORD kCornerPreference = 33;
+  const int corner = launcher ? 1 : 0;  // Custom region / DWMWCP_DEFAULT
+  DwmSetWindowAttribute(window, kCornerPreference, &corner, sizeof(corner));
+}
+
 LRESULT CaptionHitTest(HWND window, LPARAM position) {
   POINT point = {GET_X_LPARAM(position), GET_Y_LPARAM(position)};
   ScreenToClient(window, &point);
@@ -48,16 +82,23 @@ LRESULT CaptionHitTest(HWND window, LPARAM position) {
   }
 
   const int from_right = client.right - point.x;
-  const int border = ResizeBorder(dpi);
-  if (!IsZoomed(window) && point.y < border) {
-    if (point.x < border) return HTTOPLEFT;
-    if (from_right <= border) return HTTOPRIGHT;
-    return HTTOP;
+  const LONG_PTR style = GetWindowLongPtr(window, GWL_STYLE);
+  const bool can_maximize = (style & WS_MAXIMIZEBOX) != 0;
+  if ((style & WS_THICKFRAME) && !IsZoomed(window)) {
+    const int border = ResizeBorder(dpi);
+    if (point.y < border) {
+      if (point.x < border) return HTTOPLEFT;
+      if (from_right <= border) return HTTOPRIGHT;
+      return HTTOP;
+    }
+  }
+  if (!can_maximize) {
+    return point.x < Scale(kLauncherCloseArea, scale) ? HTCLIENT : HTCAPTION;
   }
   if (from_right > Scale(kCaptionButtonWidth * kCaptionButtonCount, scale)) {
     return HTCAPTION;
   }
-  if (from_right > Scale(kCaptionButtonWidth, scale) &&
+  if (can_maximize && from_right > Scale(kCaptionButtonWidth, scale) &&
       from_right <= Scale(kCaptionButtonWidth * 2, scale)) {
     return HTMAXBUTTON;
   }
@@ -163,31 +204,121 @@ Win32Window::~Win32Window() {
 
 bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
-                         const Size& size) {
+                         const Size& size,
+                         bool launcher_mode) {
   Destroy();
+  launcher_mode_ = launcher_mode;
+  workspace_size_ = size;
+  workspace_placement_.reset();
 
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
-  const POINT target_point = {static_cast<LONG>(origin.x),
-                              static_cast<LONG>(origin.y)};
+  POINT target_point = {static_cast<LONG>(origin.x),
+                        static_cast<LONG>(origin.y)};
+  if (launcher_mode_) GetCursorPos(&target_point);
   HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
-  UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
-  double scale_factor = dpi / 96.0;
+  RECT bounds;
+  if (launcher_mode_) {
+    bounds = CenteredBounds(monitor, kLauncherSize);
+  } else {
+    const double scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
+    const LONG left = Scale(origin.x, scale);
+    const LONG top = Scale(origin.y, scale);
+    bounds = {left, top, left + Scale(size.width, scale),
+              top + Scale(size.height, scale)};
+  }
+  const DWORD style = launcher_mode_
+                          ? WS_OVERLAPPEDWINDOW & ~kWorkspaceResizeStyle
+                          : WS_OVERLAPPEDWINDOW;
 
   HWND window = CreateWindowEx(
-      WS_EX_APPWINDOW, window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      WS_EX_APPWINDOW, window_class, title.c_str(), style, bounds.left,
+      bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
     return false;
   }
+  if (launcher_mode_) {
+    ConfigureWindowCorners(window, true);
+    SyncLauncherShape();
+  }
 
   // WM_NCCALCSIZE puts Flutter's opaque title bar over the caption. Keeping
   // WS_CAPTION lets DWM composite the top resize border with per-pixel alpha.
   return OnCreate();
+}
+
+bool Win32Window::SetLauncherMode(bool enabled) {
+  const HWND window = window_handle_;
+  if (!window) return false;
+  if (launcher_mode_ == enabled) return true;
+
+  WINDOWPLACEMENT previous{};
+  previous.length = sizeof(previous);
+  if (!GetWindowPlacement(window, &previous)) return false;
+  const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+  const LONG_PTR previous_style = GetWindowLongPtr(window, GWL_STYLE);
+  constexpr LONG_PTR resize_style = kWorkspaceResizeStyle;
+  const LONG_PTR style = enabled ? previous_style & ~resize_style
+                                 : previous_style | resize_style;
+  SetLastError(ERROR_SUCCESS);
+  if (SetWindowLongPtr(window, GWL_STYLE, style) == 0 &&
+      GetLastError() != ERROR_SUCCESS) {
+    return false;
+  }
+
+  launcher_mode_ = enabled;
+  ConfigureWindowCorners(window, enabled);
+  bool positioned = false;
+  if (!enabled && workspace_placement_) {
+    // WINDOWPLACEMENT coordinates are relative to the workspace, so use the
+    // matching restoration API to preserve the normal and maximized positions.
+    positioned =
+        SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                     kFrameChangeFlags | SWP_NOMOVE | SWP_NOSIZE) &&
+        SetWindowPlacement(window, &*workspace_placement_);
+  }
+  if (!positioned) {
+    const RECT bounds =
+        CenteredBounds(monitor, enabled ? kLauncherSize : workspace_size_);
+    if (IsZoomed(window) || IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    positioned =
+        SetWindowPos(window, nullptr, bounds.left, bounds.top,
+                     bounds.right - bounds.left, bounds.bottom - bounds.top,
+                     kFrameChangeFlags) != 0;
+  }
+  if (!positioned) {
+    launcher_mode_ = !enabled;
+    SetWindowLongPtr(window, GWL_STYLE, previous_style);
+    ConfigureWindowCorners(window, launcher_mode_);
+    SetWindowPlacement(window, &previous);
+    SyncLauncherShape();
+    SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                 kFrameChangeFlags | SWP_NOMOVE | SWP_NOSIZE);
+    return false;
+  }
+  SyncLauncherShape();
+  if (enabled) workspace_placement_ = previous;
+  return true;
+}
+
+void Win32Window::SyncLauncherShape() {
+  if (!window_handle_ || IsIconic(window_handle_)) return;
+  RECT bounds;
+  if (!GetWindowRect(window_handle_, &bounds)) return;
+  const int radius = launcher_mode_
+      ? MulDiv(kLauncherCornerRadius, GetDpiForWindow(window_handle_), 96) : 0;
+  const SIZE size{bounds.right - bounds.left, bounds.bottom - bounds.top};
+  if (shape_radius_ == radius && (!radius ||
+      (shape_size_.cx == size.cx && shape_size_.cy == size.cy))) return;
+  // SetWindowRgn can synchronously deliver another window-position message.
+  shape_radius_ = radius;
+  shape_size_ = size;
+  if (!SetRoundedWindowRegion(window_handle_, size.cx, size.cy, radius)) {
+    shape_radius_ = -1;
+  }
 }
 
 bool Win32Window::ConfigureBackdrop(bool dark, bool acrylic) {
@@ -199,7 +330,7 @@ bool Win32Window::ConfigureBackdrop(bool dark, bool acrylic) {
                         sizeof(dark_frame));
   if (acrylic) {
     if (!backdrop_) backdrop_ = std::make_unique<DesktopBackdrop>();
-    if (backdrop_->Enable(window_handle_)) return true;
+    if (backdrop_->Enable(window_handle_, launcher_mode_)) return true;
   } else if (backdrop_) {
     backdrop_->Disable();
   }
@@ -242,10 +373,11 @@ Win32Window::MessageHandler(HWND hwnd,
   switch (message) {
     case WM_WINDOWPOSCHANGED: {
       const LRESULT result = DefWindowProc(hwnd, message, wparam, lparam);
-      if (backdrop_) backdrop_->Sync();
+      if (backdrop_) backdrop_->Sync(launcher_mode_);
       return result;
     }
     case WM_NCCALCSIZE: {
+      if (launcher_mode_) return 0;  // Flutter fills the rounded welcome window.
       RECT& client = wparam
                          ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
                          : *reinterpret_cast<RECT*>(lparam);
@@ -262,6 +394,13 @@ Win32Window::MessageHandler(HWND hwnd,
       if (caption != HTCLIENT) return caption;
       break;
     }
+
+    case WM_SYSCOMMAND:
+      if (launcher_mode_ &&
+          ((wparam & 0xfff0) == SC_MAXIMIZE || (wparam & 0xfff0) == SC_SIZE)) {
+        return 0;
+      }
+      break;
 
     case WM_NCLBUTTONDOWN:
       if (wparam == HTMAXBUTTON) {
@@ -310,16 +449,26 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_DPICHANGED: {
-      auto newRectSize = reinterpret_cast<RECT*>(lparam);
-      LONG newWidth = newRectSize->right - newRectSize->left;
-      LONG newHeight = newRectSize->bottom - newRectSize->top;
-
-      SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
-                   newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+      RECT bounds = *reinterpret_cast<RECT*>(lparam);
+      LONG width = bounds.right - bounds.left;
+      LONG height = bounds.bottom - bounds.top;
+      if (launcher_mode_) {
+        const auto work =
+            WorkArea(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST));
+        if (work) {
+          width = std::min(width, work->right - work->left);
+          height = std::min(height, work->bottom - work->top);
+          bounds.left = std::clamp(bounds.left, work->left, work->right - width);
+          bounds.top = std::clamp(bounds.top, work->top, work->bottom - height);
+        }
+      }
+      SetWindowPos(hwnd, nullptr, bounds.left, bounds.top, width,
+                   height, SWP_NOZORDER | SWP_NOACTIVATE);
 
       return 0;
     }
     case WM_SIZE: {
+      SyncLauncherShape();
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
         // Size and position the child window.
@@ -341,6 +490,7 @@ Win32Window::MessageHandler(HWND hwnd,
 }
 
 void Win32Window::Destroy() {
+  shape_radius_ = 0;
   backdrop_.reset();
   OnDestroy();
 

@@ -28,6 +28,7 @@ func (app cli) build(ctx context.Context, action string, args []string) error {
 	device := flags.String("device", "", "iPhone simulator UDID or unique name")
 	appBundle := flags.String("app", "", "built .app directory name, if the build produces multiple apps")
 	flutter := flags.Bool("flutter", false, "build a Flutter iOS app using Flutter in macOS")
+	flavor := flags.String("flavor", "", "Flutter iOS flavor, when using --flutter")
 	bootTimeout := flags.Duration("boot-timeout", 8*time.Minute, "maximum time to wait for the iPhone Simulator")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -38,16 +39,15 @@ func (app cli) build(ctx context.Context, action string, args []string) error {
 	if *bootTimeout < time.Second || *bootTimeout%time.Second != 0 {
 		return errors.New("--boot-timeout must be a positive whole number of seconds")
 	}
+	if *flavor != "" && !*flutter {
+		return errors.New("--flavor requires --flutter")
+	}
 	if err := app.checkSSH(); err != nil {
 		return err
 	}
-	root, err := filepath.Abs(*source)
+	root, err := projectSourceRoot(*source)
 	if err != nil {
 		return err
-	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		return fmt.Errorf("open source root: %w", err)
 	}
 	if *appBundle != "" && (strings.ContainsAny(*appBundle, "/\\") || !strings.HasSuffix(*appBundle, ".app") || *appBundle == ".app") {
 		return errors.New("--app must be a .app directory name")
@@ -66,31 +66,21 @@ func (app cli) build(ctx context.Context, action string, args []string) error {
 		if (*project == "") == (*workspace == "") || strings.TrimSpace(*scheme) == "" {
 			return errors.New("supply --scheme and exactly one of --project or --workspace (or use --flutter)")
 		}
-		targetFlag, targetPath = "-project", *project
-		if *workspace != "" {
-			targetFlag, targetPath = "-workspace", *workspace
-		}
-		targetPath, err = xcodeTarget(root, targetFlag, targetPath)
+		targetFlag, targetPath, err = selectXcodeTarget(root, *project, *workspace)
 		if err != nil {
 			return err
 		}
 	}
 
-	app.progress("pack", "Packing project source")
-	archive, err := os.CreateTemp("", "pome-source-*.tar.gz")
+	var sourceFiles map[string]struct{}
+	if app.events {
+		sourceFiles = make(map[string]struct{})
+	}
+	archive, err := app.sourceArchive(ctx, root, *flutter, sourceFiles)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		archive.Close()
-		os.Remove(archive.Name())
-	}()
-	if err := packSource(ctx, archive, root, *flutter); err != nil {
-		return fmt.Errorf("pack project: %w", err)
-	}
-	if _, err := archive.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
+	defer removeSourceArchive(archive)
 	if err := app.ready(ctx, true); err != nil {
 		return err
 	}
@@ -111,11 +101,14 @@ func (app cli) build(ctx context.Context, action string, args []string) error {
 	if kind == "flutter" {
 		projectName = "Runner"
 	}
-	log := guestLog{app: app, stage: "upload", buildKind: kind, project: projectName, scheme: *scheme}
+	log := guestLog{
+		app: app, stage: "upload", buildKind: kind, project: projectName, scheme: *scheme,
+		sourceFiles: sourceFiles,
+	}
 	app.progress("upload", fmt.Sprintf("Sending project source for %s (%s)", chosen.Name, chosen.UDID))
 	err = app.ssh(ctx, archive, &result, &log, "/bin/sh", "-c", guestRun, "pome",
 		kind, targetFlag, targetPath, *scheme, chosen.UDID, *appBundle, flutterPath,
-		strconv.FormatInt(int64(*bootTimeout/time.Second), 10), action, strconv.FormatBool(app.events))
+		strconv.FormatInt(int64(*bootTimeout/time.Second), 10), action, strconv.FormatBool(app.events), *flavor)
 	if err := errors.Join(err, log.flush()); err != nil {
 		return fmt.Errorf("%s on %s: %w (see guest log above)", guestStages[log.stage], chosen.Name, err)
 	}
@@ -130,6 +123,49 @@ func (app cli) build(ctx context.Context, action string, args []string) error {
 		Device simulator `json:"device"`
 		App    string    `json:"bundleId"`
 	}{chosen, bundleID})
+}
+
+func projectSourceRoot(source string) (string, error) {
+	root, err := filepath.Abs(source)
+	if err != nil {
+		return "", err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("open source root: %w", err)
+	}
+	return root, nil
+}
+
+func selectXcodeTarget(root, project, workspace string) (string, string, error) {
+	flagName, target := "-project", project
+	if workspace != "" {
+		flagName, target = "-workspace", workspace
+	}
+	resolved, err := xcodeTarget(root, flagName, target)
+	return flagName, resolved, err
+}
+
+func (app cli) sourceArchive(ctx context.Context, root string, flutter bool, sourceFiles map[string]struct{}) (*os.File, error) {
+	app.progress("pack", "Packing project source")
+	archive, err := os.CreateTemp("", "pome-source-*.tar.gz")
+	if err != nil {
+		return nil, err
+	}
+	if err := packSourceFiles(ctx, archive, root, flutter, sourceFiles); err != nil {
+		removeSourceArchive(archive)
+		return nil, fmt.Errorf("pack project: %w", err)
+	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		removeSourceArchive(archive)
+		return nil, err
+	}
+	return archive, nil
+}
+
+func removeSourceArchive(archive *os.File) {
+	archive.Close()
+	os.Remove(archive.Name())
 }
 
 func xcodeTarget(root, flagName, target string) (string, error) {
@@ -171,6 +207,10 @@ func xcodeTarget(root, flagName, target string) (string, error) {
 }
 
 func packSource(ctx context.Context, destination io.Writer, root string, flutter bool) error {
+	return packSourceFiles(ctx, destination, root, flutter, nil)
+}
+
+func packSourceFiles(ctx context.Context, destination io.Writer, root string, flutter bool, sourceFiles map[string]struct{}) error {
 	compressed := gzip.NewWriter(destination)
 	archive := tar.NewWriter(compressed)
 	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -243,6 +283,9 @@ func packSource(ctx context.Context, destination io.Writer, root string, flutter
 		}
 		defer file.Close()
 		_, err = io.Copy(archive, file)
+		if err == nil && sourceFiles != nil {
+			sourceFiles[name] = struct{}{}
+		}
 		return err
 	})
 	return errors.Join(walkErr, archive.Close(), compressed.Close())
