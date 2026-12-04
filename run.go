@@ -18,8 +18,8 @@ import (
 	"time"
 )
 
-func (app cli) run(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("run", flag.ContinueOnError)
+func (app cli) build(ctx context.Context, action string, args []string) error {
+	flags := flag.NewFlagSet(action, flag.ContinueOnError)
 	flags.SetOutput(app.log)
 	source := flags.String("source", ".", "local project root to upload")
 	project := flags.String("project", "", ".xcodeproj path relative to --source")
@@ -33,7 +33,7 @@ func (app cli) run(ctx context.Context, args []string) error {
 		return err
 	}
 	if flags.NArg() > 0 {
-		return errors.New("usage: pome run [options] (see 'pome run --help')")
+		return fmt.Errorf("usage: pome %s [options] (see 'pome %s --help')", action, action)
 	}
 	if *bootTimeout < time.Second || *bootTimeout%time.Second != 0 {
 		return errors.New("--boot-timeout must be a positive whole number of seconds")
@@ -107,11 +107,15 @@ func (app cli) run(ctx context.Context, args []string) error {
 		flutterPath = "flutter"
 	}
 	var result bytes.Buffer
-	log := guestLog{app: app, stage: "upload"}
+	projectName := strings.TrimSuffix(filepath.Base(targetPath), filepath.Ext(targetPath))
+	if kind == "flutter" {
+		projectName = "Runner"
+	}
+	log := guestLog{app: app, stage: "upload", buildKind: kind, project: projectName, scheme: *scheme}
 	app.progress("upload", fmt.Sprintf("Sending project source for %s (%s)", chosen.Name, chosen.UDID))
 	err = app.ssh(ctx, archive, &result, &log, "/bin/sh", "-c", guestRun, "pome",
 		kind, targetFlag, targetPath, *scheme, chosen.UDID, *appBundle, flutterPath,
-		strconv.FormatInt(int64(*bootTimeout/time.Second), 10))
+		strconv.FormatInt(int64(*bootTimeout/time.Second), 10), action, strconv.FormatBool(app.events))
 	if err := errors.Join(err, log.flush()); err != nil {
 		return fmt.Errorf("%s on %s: %w (see guest log above)", guestStages[log.stage], chosen.Name, err)
 	}
@@ -119,7 +123,9 @@ func (app cli) run(ctx context.Context, args []string) error {
 	if bundleID == "" || strings.ContainsAny(bundleID, " \r\n\t") {
 		return errors.New("guest did not return a single app bundle identifier")
 	}
-	chosen.State = "Booted"
+	if action == "run" {
+		chosen.State = "Booted"
+	}
 	return json.NewEncoder(app.out).Encode(struct {
 		Device simulator `json:"device"`
 		App    string    `json:"bundleId"`
@@ -137,6 +143,17 @@ func xcodeTarget(root, flagName, target string) (string, error) {
 	}
 	full := filepath.Join(root, target)
 	resolved, err := filepath.EvalSymlinks(full)
+	if errors.Is(err, os.ErrNotExist) && flagName == "-workspace" {
+		// CocoaPods can generate the workspace after the source snapshot is uploaded.
+		parent, parentErr := filepath.EvalSymlinks(filepath.Dir(full))
+		if parentErr == nil {
+			relative, relativeErr := filepath.Rel(root, parent)
+			podfile, podfileErr := os.Stat(filepath.Join(parent, "Podfile"))
+			if relativeErr == nil && filepath.IsLocal(relative) && podfileErr == nil && podfile.Mode().IsRegular() {
+				return filepath.ToSlash(target), nil
+			}
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("find Xcode target: %w", err)
 	}

@@ -9,19 +9,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'appearance.dart';
 import 'language.dart';
+import 'pome_cli.dart';
 import 'simulator_geometry.dart';
-
-File locatePomeCLI() {
-  final directory = File(Platform.resolvedExecutable).parent.path;
-  final file = File(
-    Platform.environment['POMECODE_CLI'] ??
-        '$directory${Platform.pathSeparator}pome.exe',
-  ).absolute;
-  if (!file.existsSync()) {
-    throw StateError('PomeCode CLI missing at ${file.path}');
-  }
-  return file;
-}
 
 Stream<Uint8List> simulatorFrames(Stream<List<int>> bytes) async* {
   const maxFrameSize = 4 * 1024 * 1024;
@@ -200,15 +189,19 @@ class _SimulatorViewerState extends State<SimulatorViewer>
         _texture = surface[1];
       }
       final cli = locatePomeCLI();
-      final process = await Process.start(cli.path, [
-        'stream',
-        '--input',
-        '--fps',
-        '$fps',
-        '--codec',
-        codec,
-        if (widget.device.isNotEmpty) ...['--device', widget.device],
-      ], workingDirectory: cli.parent.path);
+      final process = await Process.start(
+        cli.path,
+        pomeArguments([
+          'stream',
+          '--input',
+          '--fps',
+          '$fps',
+          '--codec',
+          codec,
+          if (widget.device.isNotEmpty) ...['--device', widget.device],
+        ]),
+        workingDirectory: cli.parent.path,
+      );
       if (_current(connection)) _process = process;
       unawaited(
         process.stdin.done.then<void>(

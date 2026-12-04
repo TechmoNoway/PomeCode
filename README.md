@@ -6,15 +6,19 @@ PomeCode is a Windows desktop app and CLI for building and running iOS projects 
 
 With Flutter and the Visual Studio Desktop development with C++ workload installed on Windows, run `.\build-desktop.ps1` from PowerShell. Open `PomeCode.exe` from `desktop\build\windows\x64\runner\Release`. Keep the release folder together so Flutter can load its engine and data. The script copies the Go CLI and, if needed, the local `pome.json` alongside the app.
 
-Choose a project folder, pick Flutter or Xcode, and refresh the iPhone simulator list. Use **Run on iPhone** to build and launch. If the Reims VM is stopped, PomeCode starts it in the background and waits for the macOS desktop over SSH. Progress and build logs are available in the app. Use **Open Simulator Window** to view and control the app.
+Choose a project folder, pick Flutter or Xcode, and refresh the iPhone simulator list. Use **Build iOS** to compile for the selected simulator or **Run on iPhone** to compile, install, and launch. If the Reims VM is stopped, PomeCode starts it in the background and waits for the macOS desktop over SSH. Use **Open Simulator Window** to view and control the app.
 
-For initial setup or macOS sign-in, use `pome vm start` to start a stopped VM with its display window. **Open Xcode** opens the IDE on the macOS desktop. PomeCode reuses a running VM in its current display mode.
+In **Build output**, filter warnings and errors by source. CocoaPods installation output is separate from Xcode diagnostics for the app and the Pods targets. The complete log of the current or most recent build stays available while you refresh devices or open Xcode. Copy or save the full log for later review.
+
+For initial setup or macOS sign-in, use **Open macOS Console** beside the VM status. PomeCode starts a stopped VM with its display window or opens a Reims console for a running VM. Enter the password on the macOS screen. The CLI equivalent is `pome vm console`. **Open Xcode** opens the IDE on the macOS desktop.
+
+Closing PomeCode leaves the Reims VM running in the background. Save your work in macOS, then use **Shut down macOS** beside the VM status. The CLI equivalent is `pome vm stop`. On Windows, PomeCode tries macOS's shutdown action using the signed-in guest account when it can verify that the selected Reims process owns the configured `127.0.0.1` SSH port. This uses the default OpenSSH identities and known hosts. If the SSH request fails or the VM is still running after a brief wait, PomeCode asks Reims for a graceful shutdown. PomeCode reports success after Reims shows **stopped**. After two minutes, the desktop offers to open the console so you can check macOS for a prompt. **Force Stop** is also available at that point and can lose unsaved work.
 
 To sign in to a running headless VM, open its console with `reims-ctl view VM_NAME` in a terminal. For an unattended startup, configure the SSH account to sign in automatically in the macOS guest. [Apple automatic login guide](https://support.apple.com/102316)
 
 ## Live Simulator window
 
-Install version 4 of **Pome Simulator Capture** on the macOS guest using `tools/simulator-capture/build.sh` as shown below. If upgrading, keep the previous bundle as a backup and place the new bundle at `~/Applications/Pome Simulator Capture.app`. If macOS keeps rejecting screen recording after an upgrade, remove the previous helper entry in **Screen & System Audio Recording** and add the newly built app from `~/Applications`.
+Install version 5 of **Pome Simulator Capture** on macOS using the helper package below or `tools/simulator-capture/build.sh`. PomeCode checks `/Applications` first and also supports local builds in `~/Applications`. If macOS asks for screen recording access again after an upgrade, review **Screen & System Audio Recording** for the new app.
 
 With macOS signed in and the iPhone Simulator window open, select the iPhone in PomeCode and click **Open Simulator Window**. The viewer streams H.264 from ScreenCaptureKit over SSH and decodes it with Windows Media Foundation. Choose **JPEG** from the video codec menu if needed. Resize the window to fit and use **Reconnect** after a disconnect.
 
@@ -79,25 +83,52 @@ Save a `pome.json` in the directory where you run the CLI, or point `--config` a
 
 Set `sshConfig` in `pome.json` or pass `--ssh-config` before the command to use a separate OpenSSH config file. For a direct host such as `mac-user@127.0.0.1`, use `none` to skip OpenSSH config files. OpenSSH still checks the guest's host key and uses its default identities.
 
-## Run an app
+### macOS connection settings
+
+Open **Settings → macOS Connection** to enter the VM name, SSH destination, optional port, and optional OpenSSH config path. An empty VM name selects the only configured VM. **Save connection** writes `%LOCALAPPDATA%\PomeCode\pome.json`. The desktop app reads the legacy `pome.json` beside `pome.exe` until you save a profile. **Check connection** reports VM state, SSH authentication, macOS sign-in, Xcode first-launch setup, the iOS Simulator runtime, and the capture helper's screen recording permission. The equivalent CLI command is `pome --config "$env:LOCALAPPDATA\PomeCode\pome.json" doctor --json` in PowerShell after saving a profile.
+
+Use **Open macOS Console** to sign in and **Open Xcode** to finish Xcode setup. The SSH account runs builds and the Simulator. **Request screen recording** launches the capture helper from that account so macOS can show its permission prompt. In **Privacy & Security → Screen & System Audio Recording**, enable Pome Simulator Capture and run the connection check again. On a dedicated VM, automatic login is an optional macOS preference when FileVault and managed policy permit it. [Apple automatic login guide](https://support.apple.com/102316) · [Xcode components](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components) · [Apple screen recording settings](https://support.apple.com/guide/mac-help/mchld6aa7d23/mac)
+
+### Build the installers
+
+On Windows, install Inno Setup 6.3+ and use the build command below.
+
+```powershell
+.\build-desktop.ps1 -Installer
+```
+
+The per-user Windows installer is written to `dist`. It includes the Flutter app, Go CLI, and app-local Visual C++ runtime. Each user configures their own connection. The Windows app expects an existing Reims installation and access to a configured macOS VM.
+
+On a Mac with Xcode, use the development build below to create a test package for Intel and Apple silicon.
+
+```sh
+sh tools/simulator-capture/package.sh "$PWD/dist/PomeCode-macOS-Helpers-development.pkg" --development
+```
+
+For distribution, set `POME_DEVELOPER_ID_APPLICATION` and `POME_DEVELOPER_ID_INSTALLER` to the corresponding signing identities, and `POME_NOTARY_PROFILE` to a `notarytool` Keychain profile. Run the same script with a release filename and omit `--development`. It signs both helpers with hardened runtime, signs the installer, submits the package for notarization, and staples and validates the ticket. The package installs the two PomeCode helpers into `/Applications` on macOS 15 or later. Test input against each supported Xcode release because the input helper uses SimulatorKit. Users obtain macOS and Xcode from Apple. Review the Apple-branded host terms before offering a VM-based install. [Apple packaging guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution) · [macOS Sequoia license, section 2](https://www.apple.com/legal/sla/docs/macOSSequoia.pdf#page=2)
+
+## Build or run an app
 
 ```powershell
 .\pome.exe doctor
 .\pome.exe xcode
 .\pome.exe devices
+.\pome.exe build --source 'C:\Projects\Example' --project Example.xcodeproj --scheme Example --device 'iPhone 17'
 .\pome.exe run --source 'C:\Projects\Example' --project Example.xcodeproj --scheme Example --device 'iPhone 17'
 .\pome.exe run --source 'C:\Projects\FlutterExample' --flutter --device 'iPhone 17'
 ```
 
-Use `--workspace` for an Xcode workspace and a shared scheme for native builds. Choose a simulator by UDID if more than one device shares the same name. If you omit `--device`, the CLI uses the only booted iPhone or the only available iPhone. Use `--app Name.app` when the build produces multiple apps.
+Use a shared scheme for native builds. Use `--workspace` to select an existing workspace or to name a workspace that your Podfile generates under a custom name. Choose a simulator by UDID if more than one device shares the same name. If you omit `--device`, the CLI uses the only booted iPhone or the only available iPhone. Use `--app Name.app` when the build produces multiple apps.
 
-Each run uploads a snapshot of the source to a temporary directory in macOS, builds a Debug app for iOS Simulator, then installs and launches it. Native dependencies need to be available to the guest build. Flutter builds use the guest SDK and resolve the project's dependencies. `run` writes progress and build logs to stderr, and the resulting device and bundle ID to stdout as JSON. `vm stop` requests graceful shutdown and waits for the guest.
+Both commands upload a snapshot of the source to a temporary directory in macOS and build a Debug app for iOS Simulator. `run` also boots the simulator, installs the app, and launches it. For native projects with a `Podfile` next to the selected project or workspace, PomeCode installs Pods and builds the workspace in macOS. Flutter builds use the guest SDK and its dependency setup. Both commands write progress and build logs to stderr and the selected device and bundle ID to stdout as JSON. `vm stop` requests graceful shutdown and waits for the guest.
 
-`run`, `devices`, and `stream` set `REIMS_VGPU_WINDOW=0` in the Reims VM configuration when starting a stopped VM. Starting a stopped VM through `pome vm start` or `pome xcode` clears that override to open the display window. [Reims display options](https://github.com/steelbrain/reims-vgpu#environment-overrides)
+`build`, `run`, `devices`, and `stream` set `REIMS_VGPU_WINDOW=0` in the Reims VM configuration when starting a stopped VM. Starting a stopped VM through `pome vm start` or `pome xcode` clears that override to open the display window. [Reims display options](https://github.com/steelbrain/reims-vgpu#environment-overrides)
+
+For quiet Simulator launches, turn off **Play sound on startup** in the macOS guest under **System Settings → Sound**. Reims OpenCore honors this setting on subsequent boots, and app audio continues to use the VM's configured audio device. [Apple startup sound settings](https://support.apple.com/102230) · [Reims OpenCore audio](https://github.com/steelbrain/reims-util#opencore-and-ovmf)
 
 For Flutter projects with generated source, run the project's code generation step in the source folder before building. Keep the generated Dart files alongside the source so they are included in the upload.
 
-Use `run --boot-timeout 8m` to set the wait limit for the Simulator boot, and the global `--ready-timeout` to change the wait for SSH and macOS sign-in. The global `--events` option emits progress records prefixed with `@pome ` on stderr for desktop integration. Build logs remain on stderr and the final result remains JSON on stdout.
+Use `run --boot-timeout 8m` to set the wait limit for the Simulator boot, and the global `--ready-timeout` to change the wait for SSH and macOS sign-in. The global `--events` option emits progress and structured build log records prefixed with `@pome ` on stderr for desktop integration. It also enables verbose Flutter output. Flutter may display the output from CocoaPods and Xcode after those subprocesses finish. The final result remains JSON on stdout.
 
 ## Verified configuration
 

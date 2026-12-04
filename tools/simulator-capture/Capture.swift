@@ -79,6 +79,25 @@ private struct Capture {
     @MainActor
     static func main() async {
         let args = Array(CommandLine.arguments.dropFirst())
+        if args.count == 2 && args[0] == "--check-permission" {
+            let directory = URL(fileURLWithPath: args[1], isDirectory: true)
+            let status = directory.appendingPathComponent("permission.txt")
+            do {
+                let result = CGPreflightScreenCaptureAccess() ? "allowed\n" : "denied\n"
+                try result.write(to: status, atomically: true, encoding: .utf8)
+            } catch {
+                fputs("Could not write screen recording status: \(error)\n", stderr)
+                exit(1)
+            }
+            return
+        }
+        if args == ["--request-permission"] {
+            NSApplication.shared.setActivationPolicy(.accessory)
+            if !CGPreflightScreenCaptureAccess() {
+                _ = CGRequestScreenCaptureAccess()
+            }
+            return
+        }
         let mode = args.count >= 3 ? args[2] : ""
         let useH264 = mode == "live-h264"
         let live = mode == "live" || useH264

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 type vmInfo struct {
@@ -15,10 +17,17 @@ type vmInfo struct {
 	PID   *int   `json:"pid"`
 }
 
+var errShutdownTimeout = errors.New("macOS did not finish shutting down")
+
 func (app cli) vm(ctx context.Context) (vmInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	var vms []vmInfo
 	raw, err := exec.CommandContext(ctx, "reims-ctl", "list", "--json").Output()
 	if err != nil {
+		if ctx.Err() != nil {
+			return vmInfo{}, fmt.Errorf("read Reims VM status: %w", ctx.Err())
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			return vmInfo{}, fmt.Errorf("reims-ctl list --json: %w: %s", err, strings.TrimSpace(string(exit.Stderr)))
@@ -43,8 +52,22 @@ func (app cli) vm(ctx context.Context) (vmInfo, error) {
 }
 
 func (app cli) vmCommand(ctx context.Context, args []string) error {
+	const usage = "usage: pome vm status | start | stop [--force --pid PID] | console"
+	if len(args) > 1 && args[0] == "stop" {
+		options := flag.NewFlagSet("vm stop", flag.ContinueOnError)
+		options.SetOutput(app.log)
+		force := options.Bool("force", false, "power off the VM with possible loss of unsaved work")
+		pid := options.Int("pid", 0, "require this VM process ID before forcing power off")
+		if err := options.Parse(args[1:]); err != nil {
+			return err
+		}
+		if !*force || *pid <= 0 || options.NArg() != 0 || app.VM == "" {
+			return errors.New("usage: pome --vm NAME vm stop --force --pid PID")
+		}
+		return app.forceStop(ctx, *pid)
+	}
 	if len(args) != 1 {
-		return errors.New("usage: pome vm status | start | stop")
+		return errors.New(usage)
 	}
 	vm, err := app.vm(ctx)
 	if err != nil {
@@ -56,17 +79,118 @@ func (app cli) vmCommand(ctx context.Context, args []string) error {
 	case "start":
 		return app.start(ctx, vm, false)
 	case "stop":
+		return app.stop(ctx, vm)
+	case "console":
 		switch vm.State {
 		case "stopped":
-			return nil
-		case "running":
-			return app.reims(ctx, "stop", "--timeout", "0", "--", vm.Name)
+			return app.start(ctx, vm, false)
+		case "running", "paused":
+			return openReimsConsole(ctx, vm.Name)
 		default:
 			return fmt.Errorf("VM %q is %s", vm.Name, vm.State)
 		}
 	default:
-		return errors.New("usage: pome vm status | start | stop")
+		return errors.New(usage)
 	}
+}
+
+func (app cli) stop(ctx context.Context, vm vmInfo) error {
+	switch vm.State {
+	case "stopped":
+		return nil
+	case "running":
+	default:
+		return fmt.Errorf("VM %q is %s", vm.Name, vm.State)
+	}
+
+	app.VM = vm.Name
+	const stopTimeout = 2 * time.Minute
+	wait, cancel := context.WithTimeout(ctx, stopTimeout)
+	defer cancel()
+
+	if err := app.requestGuestShutdown(wait, vm); err != nil {
+		fmt.Fprintf(app.log, "Shutdown via macOS SSH: %v\n", err)
+	} else {
+		app.progress("shutdown", "Waiting for macOS to shut down")
+		// SSH can confirm dispatch before macOS finishes handling the request.
+		observe, done := context.WithTimeout(wait, 20*time.Second)
+		err := app.waitForVMStop(observe, vm)
+		done()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+	}
+
+	stopped, err := app.vmStopped(wait, vm)
+	if err != nil || stopped {
+		return err
+	}
+	app.progress("shutdown", "Requesting graceful shutdown through Reims")
+	// Reims interprets a positive timeout as permission to force power off.
+	requestErr := app.reims(wait, "stop", "--timeout", "0", "--", vm.Name)
+	if requestErr == nil {
+		requestErr = app.waitForVMStop(wait, vm)
+		if requestErr == nil {
+			return nil
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	stopped, err = app.vmStopped(ctx, vm)
+	if err != nil || stopped {
+		return err
+	}
+	if wait.Err() == nil {
+		return fmt.Errorf("could not shut down VM %q: %w", vm.Name, requestErr)
+	}
+	return fmt.Errorf("%w. VM %q is still running after %s. Check it with pome --vm %q vm console", errShutdownTimeout, vm.Name, stopTimeout, vm.Name)
+}
+
+func (app cli) waitForVMStop(ctx context.Context, vm vmInfo) error {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		stopped, err := app.vmStopped(ctx, vm)
+		if stopped || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (app cli) forceStop(ctx context.Context, pid int) error {
+	vm, err := app.vm(ctx)
+	if err != nil || vm.State == "stopped" {
+		return err
+	}
+	if vm.PID == nil || *vm.PID != pid {
+		return fmt.Errorf("VM %q changed since shutdown was requested", vm.Name)
+	}
+	wait, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := app.reims(wait, "stop", "--force", "--", vm.Name); err != nil {
+		return err
+	}
+	return app.waitForVMStop(wait, vm)
+}
+
+func (app cli) vmStopped(ctx context.Context, original vmInfo) (bool, error) {
+	current, err := app.vm(ctx)
+	if err != nil {
+		return false, fmt.Errorf("confirm VM %q shutdown: %w", original.Name, err)
+	}
+	if current.State == "stopped" {
+		return true, nil
+	}
+	if original.PID != nil && current.PID != nil && *original.PID != *current.PID {
+		return false, fmt.Errorf("VM %q restarted during shutdown", original.Name)
+	}
+	return false, nil
 }
 
 func (app cli) start(ctx context.Context, vm vmInfo, headless bool) error {

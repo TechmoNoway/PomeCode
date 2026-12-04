@@ -1,18 +1,19 @@
 #!/bin/sh
 set -eu
 
-helper="$HOME/Applications/Pome Simulator Capture.app"
+helper='/Applications/Pome Simulator Capture.app'
+[ -d "$helper" ] || helper="$HOME/Applications/Pome Simulator Capture.app"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$helper/Contents/Info.plist" 2>/dev/null) || version=
-if [ "$version" != 2 ] && [ "$version" != 3 ] && [ "$version" != 4 ]; then
-    echo 'Install Pome Simulator Capture in ~/Applications on macOS.' >&2
+if [ "$version" != 2 ] && [ "$version" != 3 ] && [ "$version" != 4 ] && [ "$version" != 5 ]; then
+    echo 'Install Pome Simulator Capture in Applications on macOS.' >&2
     exit 1
 fi
 simulator_title=$1
 input_mode=$2
 device=$3
 fps=${5:-30}
-if [ "$fps" = 60 ] && [ "$version" != 4 ]; then
-    echo 'Install Pome Simulator Capture version 4 to select 60 FPS.' >&2
+if [ "$fps" = 60 ] && [ "$version" -lt 4 ]; then
+    echo 'Install Pome Simulator Capture version 4 or newer to select 60 FPS.' >&2
     exit 1
 fi
 capture_mode=live
@@ -51,11 +52,12 @@ trap 'exit 143' HUP TERM
 /bin/cat "$work/frames" &
 relay=$!
 set -- "$work" "$simulator_title" "$capture_mode"
-if [ "$version" = 4 ]; then set -- "$@" "$fps"; fi
+if [ "$version" -ge 4 ]; then set -- "$@" "$fps"; fi
 /usr/bin/open -n -a "$helper" --args "$@"
 
 if [ "$input_mode" = input ]; then
-    input_helper="$HOME/Applications/Pome Simulator Input.app"
+    input_helper='/Applications/Pome Simulator Input.app'
+    [ -d "$input_helper" ] || input_helper="$HOME/Applications/Pome Simulator Input.app"
     input_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$input_helper/Contents/Info.plist" 2>/dev/null) || input_version=
     if [ "$input_version" = 2 ]; then
         developer_dir=$(/usr/bin/xcode-select -p)
@@ -64,7 +66,7 @@ if [ "$input_mode" = input ]; then
         input_relay=$!
         exec 3<&-
     else
-        echo '@pome-input Install Pome Simulator Input version 2 in ~/Applications on macOS.' >&2
+        echo '@pome-input Install Pome Simulator Input version 2 in Applications on macOS.' >&2
     fi
 fi
 

@@ -1,13 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'appearance.dart';
 import 'build_console.dart';
+import 'build_log.dart';
 import 'desktop_window.dart';
 import 'language.dart';
+import 'pome_cli.dart';
 import 'simulator_viewer.dart';
 
 Future<void> main(List<String> args) async {
@@ -186,62 +188,86 @@ class Workspace extends StatefulWidget {
 }
 
 class _WorkspaceState extends State<Workspace> {
-  static const _picker = MethodChannel('pomecode/folder');
   final _source = TextEditingController();
   final _target = TextEditingController();
   final _scheme = TextEditingController();
-  final _scroll = ScrollController();
-  final _logs = <String>[];
+  final _buildLog = BuildLog();
   List<Device> _devices = [];
   String? _device;
   String? _lastRunDevice;
   String? _lastRunDeviceName;
   String _vm = 'macOS VM';
   String _vmState = 'Unknown';
+  int? _vmPID;
+  Timer? _vmStatusTimer;
+  int _vmStatusRequest = 0;
   String _status = 'Ready';
   bool _busy = false;
+  bool _stoppingVM = false;
   bool _failed = false;
   bool _flutter = true;
-  bool _scrollPending = false;
 
   @override
   void initState() {
     super.initState();
+    macOSProfileChanges.addListener(_profileChanged);
     _refreshVM();
   }
 
   @override
   void dispose() {
+    macOSProfileChanges.removeListener(_profileChanged);
+    _vmStatusTimer?.cancel();
     _source.dispose();
     _target.dispose();
     _scheme.dispose();
-    _scroll.dispose();
+    _buildLog.dispose();
     super.dispose();
   }
 
-  File _cli() => locatePomeCLI();
+  void _profileChanged() {
+    setState(() => _vmState = 'Unknown');
+    _refreshVM();
+  }
 
   Future<void> _refreshVM() async {
+    final request = ++_vmStatusRequest;
+    _vmStatusTimer?.cancel();
+    File? cli;
     try {
-      final cli = _cli();
-      final result = await Process.run(cli.path, [
-        'vm',
-        'status',
-      ], workingDirectory: cli.parent.path);
-      if (result.exitCode != 0 || !mounted) return;
+      cli = locatePomeCLI();
+      final result = await Process.run(
+        cli.path,
+        pomeArguments(['vm', 'status']),
+        workingDirectory: cli.parent.path,
+      );
+      if (!mounted || request != _vmStatusRequest) return;
+      if (result.exitCode != 0) {
+        setState(() => _vmState = 'Unknown');
+        return;
+      }
       final vm = jsonDecode(result.stdout as String) as Map<String, dynamic>;
       setState(() {
         _vm = vm['name'] as String;
         _vmState = vm['state'] as String;
+        _vmPID = vm['pid'] as int?;
       });
     } catch (_) {
-      // An action that needs the CLI surfaces the startup error.
+      if (mounted && request == _vmStatusRequest) {
+        setState(() => _vmState = 'Unknown');
+      }
+    } finally {
+      if (mounted && cli != null && request == _vmStatusRequest) {
+        _vmStatusTimer = Timer(const Duration(seconds: 5), () {
+          if (!_busy) _refreshVM();
+        });
+      }
     }
   }
 
   Future<void> _chooseProject() async {
     try {
-      final path = await _picker.invokeMethod<String>(
+      final path = await filePickerChannel.invokeMethod<String>(
         'choose',
         context.tr('Choose a project folder'),
       );
@@ -288,74 +314,177 @@ class _WorkspaceState extends State<Workspace> {
     });
   }
 
-  Future<void> _action(
+  Future<int?> _action(
     List<String> args,
     String pending,
-    String Function(String) onSuccess,
-  ) async {
-    if (_busy) return;
+    String Function(String) onSuccess, {
+    bool captureBuildOutput = false,
+  }) async {
+    if (_busy) return null;
     setState(() {
       _busy = true;
       _failed = false;
       _status = pending;
-      _logs.clear();
     });
+    if (captureBuildOutput) _buildLog.start();
     try {
-      final cli = _cli();
-      final process = await Process.start(cli.path, [
-        '--events',
-        ...args,
-      ], workingDirectory: cli.parent.path);
+      final cli = locatePomeCLI();
+      final process = await Process.start(
+        cli.path,
+        pomeArguments(['--events', ...args]),
+        workingDirectory: cli.parent.path,
+      );
       final output = process.stdout.transform(utf8.decoder).join();
+      String? errorMessage;
       final logs = process.stderr
           .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())
-          .forEach(_readLine);
+          .forEach((line) {
+            if (!mounted) return;
+            final event = parsePomeOutput(line);
+            if (event.progress case final message?) {
+              setState(() => _status = message);
+            }
+            if (event.entry case final entry?) {
+              if (entry.message.startsWith('pome:')) {
+                errorMessage = entry.message;
+              }
+              if (captureBuildOutput) _buildLog.append(entry);
+            }
+          });
       final code = await process.exitCode;
       final result = await output;
       await logs;
-      if (!mounted) return;
+      if (!mounted) return null;
       if (code != 0) {
-        final errors = _logs.where((line) => line.startsWith('pome:'));
-        _error(errors.isNotEmpty ? errors.last : 'Command exited with $code.');
+        _error(errorMessage ?? 'Command exited with $code.');
       } else {
         setState(() => _status = onSuccess(result));
       }
+      return code;
     } catch (error) {
       _error('$error');
+      return null;
     } finally {
       if (mounted) {
-        setState(() => _busy = false);
         await _refreshVM();
+        if (mounted) setState(() => _busy = false);
       }
     }
   }
 
-  void _readLine(String line) {
-    if (!mounted) return;
-    if (line.startsWith('@pome ')) {
-      try {
-        final event = jsonDecode(line.substring(6));
-        if (event is Map<String, dynamic> && event['message'] is String) {
-          setState(() => _status = event['message'] as String);
-          return;
-        }
-      } on FormatException {
-        // Keep malformed progress records in the build log.
-      }
+  Future<void> _stopVM() async {
+    if (_busy || _vmState != 'running') return;
+    final vm = _vm;
+    final pid = _vmPID;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('${dialogContext.tr('Shut down macOS?')}\n$vm'),
+        content: Text(
+          dialogContext.tr(
+            'Save your work in Xcode. Shutting down macOS closes Xcode and disconnects the Simulator.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(dialogContext.tr('Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(dialogContext.tr('Shut down macOS')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        confirmed != true ||
+        _busy ||
+        _vm != vm ||
+        _vmPID != pid ||
+        _vmState != 'running') {
+      return;
     }
-    setState(() {
-      if (_logs.length == 500) _logs.removeAt(0);
-      _logs.add(line);
-    });
-    if (_scrollPending) return;
-    _scrollPending = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scrollPending = false;
-      if (mounted && _scroll.hasClients) {
-        _scroll.jumpTo(_scroll.position.maxScrollExtent);
-      }
-    });
+    setState(() => _stoppingVM = true);
+    final int? result;
+    try {
+      result = await _action(
+        ['--vm', vm, 'vm', 'stop'],
+        'Shutting down macOS…',
+        (_) => 'macOS shut down.',
+      );
+    } finally {
+      if (mounted) setState(() => _stoppingVM = false);
+    }
+    if (!mounted || result != 2 || _vm != vm) return;
+    if (_vmState == 'stopped') {
+      setState(() {
+        _failed = false;
+        _status = 'macOS shut down.';
+      });
+      return;
+    }
+    if (pid != null && _vmPID == pid && _vmState == 'running') {
+      await _showShutdownRecovery(vm, pid);
+    }
+  }
+
+  Future<void> _showShutdownRecovery(String vm, int pid) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(dialogContext.tr('macOS is still running')),
+        content: Text(
+          dialogContext.tr(
+            'Open the macOS console to check for unsaved work or a confirmation. Force Stop powers off the VM immediately and can lose unsaved work.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(dialogContext.tr('Cancel')),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.of(dialogContext).pop('console'),
+            child: Text(dialogContext.tr('Open macOS Console')),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(dialogContext).colorScheme.error,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop('force'),
+            child: Text(dialogContext.tr('Force Stop')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        _busy ||
+        _vm != vm ||
+        _vmPID != pid ||
+        _vmState != 'running') {
+      return;
+    }
+    switch (choice) {
+      case 'console':
+        await _action(
+          ['--vm', vm, 'vm', 'console'],
+          'Opening macOS console…',
+          (_) => 'macOS console opened.',
+        );
+      case 'force':
+        setState(() => _stoppingVM = true);
+        try {
+          await _action(
+            ['--vm', vm, 'vm', 'stop', '--force', '--pid', '$pid'],
+            'Powering off the macOS VM…',
+            (_) => 'macOS VM powered off.',
+          );
+        } finally {
+          if (mounted) setState(() => _stoppingVM = false);
+        }
+    }
   }
 
   void _findDevices() {
@@ -387,7 +516,7 @@ class _WorkspaceState extends State<Workspace> {
     });
   }
 
-  void _run() {
+  void _runProject({required bool launch}) {
     final source = _source.text.trim();
     final target = _target.text.trim();
     final scheme = _scheme.text.trim();
@@ -403,7 +532,7 @@ class _WorkspaceState extends State<Workspace> {
     }
     _action(
       [
-        'run',
+        launch ? 'run' : 'build',
         '--source',
         source,
         if (_flutter) '--flutter',
@@ -417,12 +546,14 @@ class _WorkspaceState extends State<Workspace> {
       ],
       'Preparing project…',
       (output) {
+        if (!launch) return 'iOS build succeeded.';
         final result = jsonDecode(output) as Map<String, dynamic>;
         final device = result['device'] as Map<String, dynamic>;
         _lastRunDevice = device['udid'] as String?;
         _lastRunDeviceName = device['name'] as String?;
         return 'Opened ${result['bundleId']} on ${device['name']}.';
       },
+      captureBuildOutput: true,
     );
   }
 
@@ -581,13 +712,19 @@ class _WorkspaceState extends State<Workspace> {
             child: Divider(height: 1),
           ),
           FilledButton.icon(
-            onPressed: _busy ? null : _run,
+            onPressed: _busy ? null : () => _runProject(launch: true),
             icon: const Icon(Icons.play_arrow_rounded, size: 21),
             label: Text(context.tr('Run on iPhone')),
           ),
           const SizedBox(height: 4),
           OutlinedButton.icon(
-            onPressed: _openSimulatorWindow,
+            onPressed: _busy ? null : () => _runProject(launch: false),
+            icon: const Icon(Icons.build_outlined, size: 16),
+            label: Text(context.tr('Build iOS')),
+          ),
+          const SizedBox(height: 4),
+          OutlinedButton.icon(
+            onPressed: _stoppingVM ? null : _openSimulatorWindow,
             icon: const Icon(Icons.open_in_new_rounded, size: 16),
             label: Text(context.tr('Open Simulator Window')),
           ),
@@ -661,32 +798,10 @@ class _WorkspaceState extends State<Workspace> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 14, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: _sectionHeading(
-                    Icons.terminal_rounded,
-                    'Build output',
-                  ),
-                ),
-                IconButton(
-                  tooltip: context.tr('Copy build output'),
-                  onPressed: _logs.isEmpty
-                      ? null
-                      : () => Clipboard.setData(
-                          ClipboardData(text: _logs.join('\n')),
-                        ),
-                  icon: const Icon(Icons.content_copy_outlined, size: 18),
-                ),
-              ],
-            ),
-          ),
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(13, 0, 13, 0),
-              child: BuildConsole(lines: _logs, scroll: _scroll),
+            child: BuildConsole(
+              log: _buildLog,
+              heading: _sectionHeading(Icons.terminal_rounded, 'Build output'),
             ),
           ),
           if (_busy)
@@ -760,11 +875,13 @@ class _WorkspaceState extends State<Workspace> {
           Icon(
             Icons.circle,
             size: 6,
-            color: _vmState == 'running' ? colors.success : colors.muted,
+            color: !_stoppingVM && _vmState == 'running'
+                ? colors.success
+                : colors.muted,
           ),
           const SizedBox(width: 5),
           Text(
-            context.tr(_vmState),
+            context.tr(_stoppingVM ? 'Shutting down' : _vmState),
             style: TextStyle(color: colors.muted, fontSize: 12),
           ),
         ],
@@ -782,7 +899,32 @@ class _WorkspaceState extends State<Workspace> {
         letterSpacing: -1.45,
       ),
     );
-    final status = _vmStatus();
+    final status = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        _vmStatus(),
+        OutlinedButton.icon(
+          onPressed: _busy
+              ? null
+              : () => _action(
+                  ['vm', 'console'],
+                  'Opening macOS console…',
+                  (_) => 'macOS console opened.',
+                ),
+          icon: const Icon(Icons.desktop_windows_outlined, size: 16),
+          label: Text(context.tr('Open macOS Console')),
+        ),
+        OutlinedButton.icon(
+          onPressed: _busy || _stoppingVM || _vmState != 'running'
+              ? null
+              : _stopVM,
+          icon: const Icon(Icons.power_settings_new_rounded, size: 16),
+          label: Text(context.tr('Shut down macOS')),
+        ),
+      ],
+    );
     if (narrow) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -793,7 +935,7 @@ class _WorkspaceState extends State<Workspace> {
       children: [
         Expanded(child: heading),
         const SizedBox(width: 12),
-        status,
+        Flexible(fit: FlexFit.loose, flex: 3, child: status),
       ],
     );
   }

@@ -1,3 +1,10 @@
+[CmdletBinding()]
+param(
+    [switch]$Installer,
+    [switch]$NoPub,
+    [string]$InnoSetup
+)
+
 $ErrorActionPreference = 'Stop'
 
 Push-Location -LiteralPath $PSScriptRoot
@@ -7,7 +14,9 @@ try {
 
     Push-Location -LiteralPath (Join-Path $PSScriptRoot 'desktop')
     try {
-        flutter build windows --release
+        $flutterFlags = @('build', 'windows', '--release')
+        if ($NoPub) { $flutterFlags += '--no-pub' }
+        flutter @flutterFlags
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } finally {
         Pop-Location
@@ -21,6 +30,10 @@ try {
         Copy-Item -LiteralPath $config -Destination $bundleConfig
     }
     Get-Item -LiteralPath (Join-Path $bundle 'PomeCode.exe')
+    if ($Installer) {
+        & (Join-Path $PSScriptRoot 'tools/windows-installer/build.ps1') -Bundle $bundle -InnoSetup $InnoSetup
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
 } finally {
     Pop-Location
 }

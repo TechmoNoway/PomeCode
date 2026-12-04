@@ -83,15 +83,25 @@ LSTATUS SavePreference(const wchar_t* name, DWORD value) {
   return status;
 }
 
-void ChooseFolder(HWND owner, const std::string* title,
-                  flutter::MethodResult<flutter::EncodableValue>& result) {
-  Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
-  HRESULT status = ::CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+void ChoosePath(HWND owner, const std::string* title, bool save_log,
+                flutter::MethodResult<flutter::EncodableValue>& result) {
+  Microsoft::WRL::ComPtr<IFileDialog> dialog;
+  const CLSID& dialog_class = save_log ? CLSID_FileSaveDialog : CLSID_FileOpenDialog;
+  HRESULT status = ::CoCreateInstance(dialog_class, nullptr,
                                       CLSCTX_INPROC_SERVER,
                                       IID_PPV_ARGS(dialog.GetAddressOf()));
+  FILEOPENDIALOGOPTIONS options = 0;
+  if (SUCCEEDED(status)) status = dialog->GetOptions(&options);
   if (SUCCEEDED(status)) {
-    status = dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
-                                FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+    options |= save_log ? FOS_OVERWRITEPROMPT : FOS_PICKFOLDERS;
+    status = dialog->SetOptions(options);
+  }
+  if (SUCCEEDED(status) && save_log) {
+    const COMDLG_FILTERSPEC log_files[] = {{L"*.log", L"*.log"}};
+    status = dialog->SetFileTypes(ARRAYSIZE(log_files), log_files);
+    if (SUCCEEDED(status)) status = dialog->SetDefaultExtension(L"log");
+    if (SUCCEEDED(status)) status = dialog->SetFileName(L"pomecode-build.log");
   }
   if (SUCCEEDED(status) && title && !title->empty()) {
     const int size = MultiByteToWideChar(CP_UTF8, 0, title->c_str(), -1, nullptr, 0);
@@ -106,20 +116,28 @@ void ChooseFolder(HWND owner, const std::string* title,
     result.Success();
     return;
   }
-  Microsoft::WRL::ComPtr<IShellItem> folder;
-  if (SUCCEEDED(status)) status = dialog->GetResult(folder.GetAddressOf());
+  Microsoft::WRL::ComPtr<IShellItem> item;
+  if (SUCCEEDED(status)) status = dialog->GetResult(item.GetAddressOf());
   PWSTR path = nullptr;
   if (SUCCEEDED(status)) {
-    status = folder->GetDisplayName(SIGDN_FILESYSPATH, &path);
+    status = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
   }
   if (FAILED(status)) {
-    result.Error("folder_picker", "Could not choose a project folder.");
+    if (save_log) {
+      result.Error("log_picker", "Could not choose a build log path.");
+    } else {
+      result.Error("folder_picker", "Could not choose a project folder.");
+    }
     return;
   }
   auto utf8 = Utf8FromUtf16(path);
   ::CoTaskMemFree(path);
   if (utf8.empty()) {
-    result.Error("folder_path", "Could not read the folder path.");
+    if (save_log) {
+      result.Error("log_path", "Could not read the build log path.");
+    } else {
+      result.Error("folder_path", "Could not read the folder path.");
+    }
     return;
   }
   result.Success(flutter::EncodableValue(utf8));
@@ -177,8 +195,9 @@ bool FlutterWindow::OnCreate() {
       &flutter::StandardMethodCodec::GetInstance());
   picker.SetMethodCallHandler(
       [this](const auto& call, auto result) {
-        if (call.method_name() == "choose") {
-          ChooseFolder(GetHandle(), std::get_if<std::string>(call.arguments()), *result);
+        if (call.method_name() == "choose" || call.method_name() == "saveLog") {
+          ChoosePath(GetHandle(), std::get_if<std::string>(call.arguments()),
+                     call.method_name() == "saveLog", *result);
         } else {
           result->NotImplemented();
         }

@@ -5,8 +5,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'appearance.dart';
 import 'language.dart';
+import 'macos_connection.dart';
 
-enum _Section { appearance, language }
+enum _Section { appearance, language, connection }
 
 class SettingsView extends StatefulWidget {
   const SettingsView({super.key, required this.save});
@@ -60,6 +61,11 @@ class _SettingsViewState extends State<SettingsView> {
           for (final (section, icon, label) in const [
             (_Section.appearance, Icons.palette_outlined, 'Appearance'),
             (_Section.language, Icons.translate_rounded, 'Language'),
+            (
+              _Section.connection,
+              Icons.desktop_windows_outlined,
+              'macOS Connection',
+            ),
           ])
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
@@ -292,7 +298,11 @@ class _SettingsViewState extends State<SettingsView> {
   );
 
   Widget _sectionBody(bool compact, GlassPalette colors) {
-    final appearance = _section == _Section.appearance;
+    final (title, content) = switch (_section) {
+      _Section.appearance => ('Appearance', _appearance(colors)),
+      _Section.language => ('Language', _language(colors)),
+      _Section.connection => ('macOS Connection', const MacOSConnection()),
+    };
     return TweenAnimationBuilder<double>(
       key: ValueKey(_section),
       tween: Tween(begin: 0, end: 1),
@@ -314,7 +324,7 @@ class _SettingsViewState extends State<SettingsView> {
         ),
         children: [
           Text(
-            context.tr(appearance ? 'Appearance' : 'Language'),
+            context.tr(title),
             style: TextStyle(
               fontSize: compact ? 24 : 30,
               fontWeight: FontWeight.w700,
@@ -324,7 +334,7 @@ class _SettingsViewState extends State<SettingsView> {
           const SizedBox(height: 20),
           const Divider(height: 1),
           const SizedBox(height: 20),
-          if (appearance) _appearance(colors) else _language(colors),
+          content,
           if (_saveFailed)
             Padding(
               padding: const EdgeInsets.only(top: 12),

@@ -12,7 +12,7 @@ case "${2:-capture}" in
         name='Pome Simulator Capture'
         identifier=dev.pomecode.simulatorcapture
         executable=Capture
-        version=4
+        version=5
         ;;
     input)
         name='Pome Simulator Input'
@@ -60,19 +60,31 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-case "$executable" in
-    Capture)
-        /usr/libexec/PlistBuddy -c 'Add :NSScreenCaptureUsageDescription string PomeCode captures the selected iPhone Simulator window.' "$bundle/Contents/Info.plist"
-        /usr/bin/xcrun swiftc -parse-as-library -O -target "$(/usr/bin/uname -m)-apple-macosx15.0" \
-            "$source_dir/Capture.swift" "$source_dir/LiveCapture.swift" "$source_dir/H264.swift" \
-            -o "$bundle/Contents/MacOS/$executable"
-        ;;
-    Input)
-        /usr/bin/xcrun clang -fobjc-arc -O2 -mmacosx-version-min=15.0 -framework AppKit \
-            "$source_dir/SimulatorHID.m" -o "$bundle/Contents/MacOS/$executable"
-        ;;
-esac
-/usr/bin/codesign --sign - "$bundle"
+if [ "$executable" = Capture ]; then
+    /usr/libexec/PlistBuddy -c 'Add :NSScreenCaptureUsageDescription string PomeCode captures the selected iPhone Simulator window.' "$bundle/Contents/Info.plist"
+fi
+set --
+for arch in ${POME_MAC_ARCHS:-$(/usr/bin/uname -m)}; do
+    case "$arch" in x86_64|arm64) ;; *) echo "Unsupported Mac architecture: $arch" >&2; exit 2 ;; esac
+    binary="$work/$executable-$arch"
+    case "$executable" in
+        Capture)
+            /usr/bin/xcrun swiftc -parse-as-library -O -target "$arch-apple-macosx15.0" \
+                "$source_dir/Capture.swift" "$source_dir/LiveCapture.swift" "$source_dir/H264.swift" -o "$binary"
+            ;;
+        Input)
+            /usr/bin/xcrun clang -fobjc-arc -O2 -target "$arch-apple-macosx15.0" -framework AppKit \
+                "$source_dir/SimulatorHID.m" -o "$binary"
+            ;;
+    esac
+    set -- "$@" "$binary"
+done
+/usr/bin/xcrun lipo -create "$@" -output "$bundle/Contents/MacOS/$executable"
+if [ -n "${POME_DEVELOPER_ID_APPLICATION:-}" ]; then
+    /usr/bin/codesign --force --sign "$POME_DEVELOPER_ID_APPLICATION" --options runtime --timestamp "$bundle"
+else
+    /usr/bin/codesign --force --sign - "$bundle"
+fi
 /usr/bin/codesign --verify --strict "$bundle"
 /bin/mv -n "$bundle" "$parent"
 if [ -e "$bundle" ]; then

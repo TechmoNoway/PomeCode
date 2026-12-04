@@ -165,6 +165,19 @@ void main() {
         'setMaterial=solid',
         'setLanguage=vi',
       ]);
+      await tester.tap(find.byTooltip('Kết nối macOS'));
+      await tester.pumpAndSettle();
+      final connection = find.byType(SettingsView);
+      for (final label in [
+        'Mở console macOS',
+        'Kiểm tra kết nối',
+        'Yêu cầu quyền ghi màn hình',
+      ]) {
+        expect(
+          find.descendant(of: connection, matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(find.byType(SettingsView), findsNothing);

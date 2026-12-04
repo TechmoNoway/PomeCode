@@ -9,6 +9,8 @@ device=$5
 requested_app=$6
 flutter=$7
 boot_timeout=$8
+action=$9
+detailed_logs=${10}
 
 # Reserve stdout for the bundle ID returned to the Windows CLI.
 exec 3>&1 1>&2
@@ -21,14 +23,67 @@ trap 'exit 143' HUP TERM
 /bin/mkdir "$work/source"
 /usr/bin/tar -xzf - -C "$work/source"
 cd "$work/source"
+source_root=$PWD
 
-printf 'POME_STAGE build\n'
+export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+
+install_pods() (
+    cd "$target_dir" || exit 1
+    set -- pod install
+    if [ -f Podfile.lock ]; then
+        set -- "$@" --deployment
+    fi
+
+    # A Gemfile can live beside the Podfile or in a parent project directory.
+    search_dir=$PWD
+    while :; do
+        if [ -f "$search_dir/Gemfile" ]; then
+            if ! command -v bundle >/dev/null 2>&1; then
+                echo "error: Install Bundler on macOS to use $search_dir/Gemfile."
+                exit 1
+            fi
+            export BUNDLE_GEMFILE="$search_dir/Gemfile"
+            set -- bundle exec "$@"
+            break
+        fi
+        [ "$search_dir" != "$source_root" ] || break
+        search_dir=${search_dir%/*}
+    done
+    if [ "$1" = pod ] && ! command -v pod >/dev/null 2>&1; then
+        echo "error: Install CocoaPods on macOS to use $target_dir/Podfile."
+        exit 1
+    fi
+    COCOAPODS_DISABLE_STATS=true LANG=en_US.UTF-8 "$@"
+)
+
 if [ "$kind" = flutter ]; then
-    export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+    printf 'POME_STAGE build\n'
     export FLUTTER_SUPPRESS_ANALYTICS=true
-    "$flutter" build ios --debug --simulator
+    set -- build ios --debug --simulator
+    if [ "$detailed_logs" = true ]; then
+        set -- "$@" --verbose
+    fi
+    "$flutter" "$@"
     products="$work/source/build/ios/iphonesimulator"
 else
+    target_dir=$(/usr/bin/dirname "./$target_path")
+    if [ -f "$target_dir/Podfile" ]; then
+        printf 'POME_STAGE pods\n'
+        install_pods || {
+            pod_status=$?
+            printf 'error: CocoaPods installation exited with status %s.\n' "$pod_status"
+            exit "$pod_status"
+        }
+        if [ "$target_flag" = -project ]; then
+            target_path=${target_path%.xcodeproj}.xcworkspace
+            target_flag=-workspace
+            if [ ! -d "./$target_path" ]; then
+                echo "error: CocoaPods did not create $target_path. Select the workspace named in your Podfile."
+                exit 1
+            fi
+        fi
+    fi
+    printf 'POME_STAGE build\n'
     /usr/bin/xcodebuild "$target_flag" "./$target_path" -scheme "$scheme" \
         -configuration Debug -sdk iphonesimulator \
         -destination "platform=iOS Simulator,id=$device" \
@@ -47,6 +102,11 @@ if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
 fi
 app=$1
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
+if [ "$action" = build ]; then
+    printf '%s\n' "$bundle_id" >&3
+    exit 0
+fi
+
 printf 'POME_STAGE boot\n'
 /usr/bin/xcrun simctl bootstatus "$device" -b &
 boot_pid=$!

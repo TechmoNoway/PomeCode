@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,55 @@ func (app cli) ssh(ctx context.Context, input io.Reader, out, log io.Writer, com
 	cmd := exec.CommandContext(ctx, "ssh", append(args, app.SSH, shellCommand(command...))...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, out, log
 	return cmd.Run()
+}
+
+func (app cli) requestGuestShutdown(ctx context.Context, vm vmInfo) error {
+	host := app.SSH[strings.LastIndex(app.SSH, "@")+1:]
+	if runtime.GOOS != "windows" || host != "127.0.0.1" || app.Port == 0 || vm.PID == nil {
+		return errors.New("no direct Windows loopback SSH connection to verify")
+	}
+	// For shutdown, use the verified loopback address without SSH configuration overrides.
+	app.SSHConfig = "none"
+	if err := app.checkSSH(); err != nil {
+		return err
+	}
+	request, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	connections, err := exec.CommandContext(request, "netstat.exe", "-ano", "-p", "tcp").Output()
+	if err != nil {
+		return fmt.Errorf("check SSH port ownership: %w", err)
+	}
+	if !ownsLoopbackListener(string(connections), app.Port, *vm.PID) {
+		return fmt.Errorf("VM %q does not own SSH listener 127.0.0.1:%d", vm.Name, app.Port)
+	}
+
+	script := consoleCheck + ` || {
+    echo 'Sign in to the macOS desktop with the SSH account.' >&2
+    exit 42
+}
+exec /usr/bin/osascript -e 'ignoring application responses' \
+    -e 'tell application id "com.apple.systemevents" to shut down' -e 'end ignoring'
+`
+	var diagnostics bytes.Buffer
+	if err := app.ssh(request, strings.NewReader(script), io.Discard, &diagnostics, "/bin/sh"); err != nil {
+		if detail := strings.TrimSpace(diagnostics.String()); detail != "" {
+			return fmt.Errorf("%w: %s", err, detail)
+		}
+		return err
+	}
+	return nil
+}
+
+func ownsLoopbackListener(connections string, port, pid int) bool {
+	address := "127.0.0.1:" + strconv.Itoa(port)
+	owner := strconv.Itoa(pid)
+	for _, line := range strings.Split(connections, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 5 && fields[0] == "TCP" && fields[1] == address && fields[2] == "0.0.0.0:0" && fields[4] == owner {
+			return true
+		}
+	}
+	return false
 }
 
 func shellCommand(args ...string) string {

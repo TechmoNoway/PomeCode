@@ -16,14 +16,16 @@ const usage = `PomeCode
 
 Usage: pome [global options] <command>
 
-  doctor                            Check the VM and guest toolchain
-  vm status | start | stop          Manage an existing Reims VM
+  doctor [--json]                   Check the VM and guest toolchain
+  vm status | start | stop | console  Manage an existing Reims VM
+  screen-recording                  Ask macOS for capture permission
   xcode                             Open Xcode in macOS
   devices                           List available iPhone simulators as JSON
   stream [--device UDID] [--input]  Stream a booted Simulator as framed JPEG
+  build [options]                   Build an iOS app for Simulator
   run [options]                     Sync, build and run an iOS app
 
-Global options go before the command. Run 'pome run --help' for project options.
+Global options go before the command. Run 'pome build --help' or 'pome run --help' for project options.
 `
 
 type config struct {
@@ -47,6 +49,9 @@ func main() {
 	defer cancel()
 	if err := execute(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "pome:", err)
+		if errors.Is(err, errShutdownTimeout) {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
@@ -61,7 +66,7 @@ func execute(ctx context.Context, args []string, out, log io.Writer) error {
 	sshConfig := flags.String("ssh-config", "", "OpenSSH config path, or none to skip OpenSSH config files")
 	port := flags.Int("port", 0, "SSH port (0 uses OpenSSH defaults)")
 	flags.DurationVar(&app.readyTimeout, "ready-timeout", 3*time.Minute, "time to wait for the macOS desktop and SSH")
-	flags.BoolVar(&app.events, "events", false, "write machine-readable progress records to stderr")
+	flags.BoolVar(&app.events, "events", false, "write machine-readable progress and build log records to stderr")
 	flags.Usage = func() {
 		fmt.Fprint(log, usage, "\n")
 		flags.PrintDefaults()
@@ -101,11 +106,14 @@ func execute(ctx context.Context, args []string, out, log io.Writer) error {
 		return errors.New("SSH port must be 0–65535 and ready timeout must be positive")
 	}
 
-	if args[0] == "run" {
-		return app.run(ctx, args[1:])
+	if args[0] == "build" || args[0] == "run" {
+		return app.build(ctx, args[0], args[1:])
 	}
 	if args[0] == "stream" {
 		return app.stream(ctx, args[1:])
+	}
+	if args[0] == "doctor" && len(args) == 2 && args[1] == "--json" {
+		return app.connectionReport(ctx)
 	}
 	if len(args) != 1 && args[0] != "vm" {
 		return fmt.Errorf("unexpected arguments for %q", args[0])
@@ -115,13 +123,19 @@ func execute(ctx context.Context, args []string, out, log io.Writer) error {
 		return app.doctor(ctx)
 	case "vm":
 		return app.vmCommand(ctx, args[1:])
+	case "screen-recording":
+		return app.requestScreenRecording(ctx)
 	case "xcode":
 		if err := app.ready(ctx, false); err != nil {
 			return err
 		}
 		app.progress("xcode", "Opening Xcode in macOS")
-		return app.ssh(ctx, nil, log, log, "/bin/sh", "-c",
-			`developer=$(/usr/bin/xcode-select -p) && /usr/bin/open -a "${developer%/Contents/Developer}"`)
+		return app.ssh(ctx, nil, log, log, "/bin/sh", "-c", `
+			developer=$(/usr/bin/xcode-select -p 2>/dev/null) || developer=
+			case "$developer" in
+			    */Contents/Developer) /usr/bin/open -a "${developer%/Contents/Developer}" ;;
+			    *) /usr/bin/open -a Xcode ;;
+			esac`)
 	case "devices":
 		if err := app.ready(ctx, true); err != nil {
 			return err
