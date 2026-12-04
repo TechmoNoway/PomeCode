@@ -13,7 +13,77 @@
 #include "utils.h"
 
 namespace {
-void ChooseFolder(HWND owner,
+constexpr char kWindowChannel[] = "pomecode/window";
+constexpr wchar_t kPreferencesKey[] = L"Software\\PomeCode";
+constexpr const char* kAppearanceNames[] = {"light", "dark", "system"};
+constexpr const char* kLanguageNames[] = {"en", "vi"};
+constexpr const char* kMaterialNames[] = {"acrylic", "solid"};
+
+struct Preference {
+  const wchar_t* key;
+  const char* get;
+  const char* set;
+  const char* event;
+  UINT message;
+  const char* const* values;
+  size_t count;
+};
+
+const Preference kPreferences[] = {
+    {L"Appearance", "getAppearance", "setAppearance", "appearanceChanged",
+     RegisterWindowMessageW(L"PomeCode.AppearanceChanged"), kAppearanceNames, ARRAYSIZE(kAppearanceNames)},
+    {L"Language", "getLanguage", "setLanguage", "languageChanged",
+     RegisterWindowMessageW(L"PomeCode.LanguageChanged"), kLanguageNames, ARRAYSIZE(kLanguageNames)},
+    {L"Material", "getMaterial", "setMaterial", "materialChanged",
+     RegisterWindowMessageW(L"PomeCode.MaterialChanged"), kMaterialNames, ARRAYSIZE(kMaterialNames)},
+    {L"AcrylicTransparency", "getTransparency", "setTransparency", "transparencyChanged",
+     RegisterWindowMessageW(L"PomeCode.TransparencyChanged"), nullptr, 101},
+    {L"PanelOpacity", "getPanelOpacity", "setPanelOpacity", "panelOpacityChanged",
+     RegisterWindowMessageW(L"PomeCode.PanelOpacityChanged"), nullptr, 101},
+};
+
+flutter::EncodableValue ReadPreference(const Preference& pref) {
+  DWORD value = 0;
+  DWORD size = sizeof(value);
+  if (RegGetValueW(HKEY_CURRENT_USER, kPreferencesKey, pref.key,
+                   RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS ||
+      value >= pref.count) {
+    return pref.values ? flutter::EncodableValue(pref.values[0]) : flutter::EncodableValue();
+  }
+  return pref.values ? flutter::EncodableValue(pref.values[value])
+                     : flutter::EncodableValue(static_cast<int32_t>(value));
+}
+
+std::optional<DWORD> PreferenceValue(const Preference& pref,
+                                     const flutter::EncodableValue* argument) {
+  if (!argument) return std::nullopt;
+  if (!pref.values) {
+    const auto* number = std::get_if<int32_t>(argument);
+    if (number && *number >= 0 && static_cast<DWORD>(*number) < pref.count) {
+      return static_cast<DWORD>(*number);
+    }
+  } else if (const auto* name = std::get_if<std::string>(argument)) {
+    for (DWORD i = 0; i < pref.count; ++i) {
+      if (*name == pref.values[i]) return i;
+    }
+  }
+  return std::nullopt;
+}
+
+LSTATUS SavePreference(const wchar_t* name, DWORD value) {
+  HKEY key;
+  LSTATUS status = RegCreateKeyExW(HKEY_CURRENT_USER, kPreferencesKey, 0,
+                                  nullptr, 0, KEY_SET_VALUE, nullptr, &key,
+                                  nullptr);
+  if (status == ERROR_SUCCESS) {
+    status = RegSetValueExW(key, name, 0, REG_DWORD,
+                           reinterpret_cast<const BYTE*>(&value), sizeof(value));
+    RegCloseKey(key);
+  }
+  return status;
+}
+
+void ChooseFolder(HWND owner, const std::string* title,
                   flutter::MethodResult<flutter::EncodableValue>& result) {
   Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
   HRESULT status = ::CoCreateInstance(CLSID_FileOpenDialog, nullptr,
@@ -23,7 +93,14 @@ void ChooseFolder(HWND owner,
     status = dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
                                 FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
   }
-  if (SUCCEEDED(status)) status = dialog->SetTitle(L"Choose a project folder");
+  if (SUCCEEDED(status) && title && !title->empty()) {
+    const int size = MultiByteToWideChar(CP_UTF8, 0, title->c_str(), -1, nullptr, 0);
+    if (size > 0) {
+      std::wstring label(size, L'\0');
+      MultiByteToWideChar(CP_UTF8, 0, title->c_str(), -1, label.data(), size);
+      status = dialog->SetTitle(label.c_str());
+    }
+  }
   if (SUCCEEDED(status)) status = dialog->Show(owner);
   if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
     result.Success();
@@ -53,6 +130,16 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
 FlutterWindow::~FlutterWindow() {}
+
+void FlutterWindow::SendWindowEvent(const char* event,
+                                    flutter::EncodableValue value) {
+  if (!flutter_controller_) return;
+  flutter::MethodChannel<flutter::EncodableValue> channel(
+      flutter_controller_->engine()->messenger(), kWindowChannel,
+      &flutter::StandardMethodCodec::GetInstance());
+  channel.InvokeMethod(
+      event, std::make_unique<flutter::EncodableValue>(std::move(value)));
+}
 
 void FlutterWindow::ForwardSimulatorCharacter(wchar_t character) {
   if (!flutter_controller_ || character < 32 || character > 126) return;
@@ -91,11 +178,59 @@ bool FlutterWindow::OnCreate() {
   picker.SetMethodCallHandler(
       [this](const auto& call, auto result) {
         if (call.method_name() == "choose") {
-          ChooseFolder(GetHandle(), *result);
+          ChooseFolder(GetHandle(), std::get_if<std::string>(call.arguments()), *result);
         } else {
           result->NotImplemented();
         }
       });
+
+  flutter::MethodChannel<flutter::EncodableValue> window(
+      flutter_controller_->engine()->messenger(), kWindowChannel,
+      &flutter::StandardMethodCodec::GetInstance());
+  window.SetMethodCallHandler([this](const auto& call, auto result) {
+    const auto& method = call.method_name();
+    if (method == "configureBackdrop") {
+      const auto* args = std::get_if<flutter::EncodableList>(call.arguments());
+      if (!args || args->size() != 2 || !std::holds_alternative<bool>((*args)[0]) ||
+          !std::holds_alternative<bool>((*args)[1])) {
+        result->Error("backdrop", "Expected dark mode and acrylic flags.");
+        return;
+      }
+      result->Success(flutter::EncodableValue(ConfigureBackdrop(
+          std::get<bool>((*args)[0]), std::get<bool>((*args)[1]))));
+      return;
+    }
+    for (const auto& pref : kPreferences) {
+      if (method == pref.get) {
+        result->Success(ReadPreference(pref));
+        return;
+      }
+      if (method != pref.set) continue;
+      const auto value = PreferenceValue(pref, call.arguments());
+      if (!value) {
+        result->Error("preferences", "Unknown preference value.");
+      } else if (SavePreference(pref.key, *value) == ERROR_SUCCESS) {
+        result->Success();
+        PostToPomeCodeWindows(pref.message);
+      } else {
+        result->Error("preferences", "Could not save the preference.");
+      }
+      return;
+    }
+    WPARAM command;
+    if (method == "minimize") {
+      command = SC_MINIMIZE;
+    } else if (method == "toggleMaximize") {
+      command = IsZoomed(GetHandle()) ? SC_RESTORE : SC_MAXIMIZE;
+    } else if (method == "close") {
+      command = SC_CLOSE;
+    } else {
+      result->NotImplemented();
+      return;
+    }
+    PostMessage(GetHandle(), WM_SYSCOMMAND, command, 0);
+    result->Success();
+  });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -122,6 +257,32 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  for (const auto& pref : kPreferences) {
+    if (pref.message != 0 && message == pref.message) {
+      SendWindowEvent(pref.event, ReadPreference(pref));
+      return 0;
+    }
+  }
+  if (message == WM_SIZE && wparam != SIZE_MINIMIZED) {
+    const bool maximized = wparam == SIZE_MAXIMIZED;
+    if (maximized != maximized_) {
+      maximized_ = maximized;
+      SendWindowEvent("maximizedChanged", flutter::EncodableValue(maximized));
+    }
+  }
+  if (message == WM_NCMOUSEMOVE || message == WM_NCMOUSELEAVE) {
+    const bool hovered = message == WM_NCMOUSEMOVE && wparam == HTMAXBUTTON;
+    if (hovered != maximize_hovered_) {
+      maximize_hovered_ = hovered;
+      if (hovered) {
+        TRACKMOUSEEVENT tracking = {sizeof(tracking), TME_LEAVE | TME_NONCLIENT,
+                                    hwnd, 0};
+        TrackMouseEvent(&tracking);
+      }
+      SendWindowEvent("maximizeHovered", flutter::EncodableValue(hovered));
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

@@ -25,6 +25,11 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  void SendWindowEvent(const char* event, flutter::EncodableValue value);
+
+  bool maximized_ = false;
+  bool maximize_hovered_ = false;
+
   // The project to run.
   flutter::DartProject project_;
 

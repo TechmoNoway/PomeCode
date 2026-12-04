@@ -7,6 +7,8 @@
 #include <memory>
 #include <string>
 
+class DesktopBackdrop;
+
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
 // inherited from by classes that wish to specialize with custom
 // rendering and input handling
@@ -71,6 +73,9 @@ class Win32Window {
   // Called when Destroy is called.
   virtual void OnDestroy();
 
+  static void PostToPomeCodeWindows(UINT message);
+  bool ConfigureBackdrop(bool dark, bool acrylic);
+
  private:
   friend class WindowClassRegistrar;
 
@@ -87,10 +92,9 @@ class Win32Window {
   // Retrieves a class instance pointer for |window|
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
-  // Update the window frame's theme to match the system theme.
-  static void UpdateTheme(HWND const window);
-
   bool quit_on_close_ = false;
+  bool maximize_pressed_ = false;
+  std::unique_ptr<DesktopBackdrop> backdrop_;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

@@ -1,0 +1,207 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pomecode_desktop/appearance.dart';
+import 'package:pomecode_desktop/desktop_window.dart';
+import 'package:pomecode_desktop/main.dart';
+import 'package:pomecode_desktop/settings_view.dart';
+
+void main() {
+  testWidgets(
+    'drag previews the actual glass layers and saves only on release',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1100, 760);
+      addTearDown(tester.view.reset);
+      final writes = <MethodCall>[];
+      var reject = false;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowChannel,
+        (call) async {
+          if (call.method == 'configureBackdrop') return true;
+          writes.add(call);
+          if (reject) throw PlatformException(code: 'preferences');
+          return null;
+        },
+      );
+      await tester.pumpWidget(
+        const PomeCode(
+          initialAppearance: ThemeMode.dark,
+          initialTransparency: 64,
+          initialPanelOpacity: 78,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      final sliders = find.byType(Slider);
+      double windowTint() {
+        final backdrop = find.byType(WorkspaceBackdrop).first;
+        final box = tester.widget<DecoratedBox>(
+          find
+              .descendant(of: backdrop, matching: find.byType(DecoratedBox))
+              .first,
+        );
+        return ((box.decoration as BoxDecoration).gradient as RadialGradient)
+            .colors
+            .last
+            .a;
+      }
+
+      double dialogTint() {
+        final dialog = find.byWidgetPredicate(
+          (w) => w is GlassPanel && w.dialog,
+        );
+        return tester
+            .widget<Material>(
+              find
+                  .descendant(of: dialog, matching: find.byType(Material))
+                  .first,
+            )
+            .color!
+            .a;
+      }
+
+      expect(windowTint(), closeTo(0.36, 0.001));
+      expect(dialogTint(), closeTo(0.78, 0.001));
+      final first = await tester.startGesture(tester.getCenter(sliders.first));
+      await first.moveBy(const Offset(70, 0));
+      await tester.pump();
+      final transparency = tester.widget<Slider>(sliders.first).value.round();
+      expect(transparency, isNot(64));
+      expect(windowTint(), closeTo(1 - transparency / 100, 0.001));
+      expect(dialogTint(), closeTo(0.78, 0.001));
+      expect(writes, isEmpty);
+      await first.up();
+      await tester.pumpAndSettle();
+      expect(writes.single.method, 'setTransparency');
+      expect(writes.single.arguments, transparency);
+      final second = await tester.startGesture(tester.getCenter(sliders.last));
+      await second.moveBy(const Offset(-70, 0));
+      await tester.pump();
+      final opacity = tester.widget<Slider>(sliders.last).value.round();
+      expect(dialogTint(), closeTo(opacity / 100, 0.001));
+      expect(windowTint(), closeTo(1 - transparency / 100, 0.001));
+      await second.up();
+      await tester.pumpAndSettle();
+      expect(writes.last.method, 'setPanelOpacity');
+      expect(writes.last.arguments, opacity);
+      reject = true;
+      await tester.tapAt(tester.getCenter(sliders.last) + const Offset(80, 0));
+      await tester.pumpAndSettle();
+      expect(dialogTint(), closeTo(opacity / 100, 0.001));
+      expect(find.text('Could not save the preference.'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'settings floats over the project and follows saved preferences',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1060, 720);
+      addTearDown(tester.view.reset);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final writes = <String>[];
+      final backdrops = <List<dynamic>>[];
+      messenger.setMockMethodCallHandler(windowChannel, (call) async {
+        if (call.method == 'configureBackdrop') {
+          final args = call.arguments as List<dynamic>;
+          backdrops.add(args);
+          return args.last;
+        }
+        final event = {
+          'setMaterial': 'materialChanged',
+          'setAppearance': 'appearanceChanged',
+          'setLanguage': 'languageChanged',
+        }[call.method];
+        if (event != null) {
+          writes.add('${call.method}=${call.arguments}');
+          await messenger.handlePlatformMessage(
+            windowChannel.name,
+            windowChannel.codec.encodeMethodCall(
+              MethodCall(event, call.arguments),
+            ),
+            (_) {},
+          );
+        }
+        return null;
+      });
+      await tester.pumpWidget(const PomeCode(initialAcrylic: false));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'my-project');
+      await tester.tap(find.text('Xcode'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('Workspace'), findsOneWidget);
+      expect(find.text('Workspace').hitTestable(), findsNothing);
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isFalse,
+      );
+      expect(
+        tester
+            .widgetList<Slider>(find.byType(Slider))
+            .every((s) => s.onChanged == null),
+        isTrue,
+      );
+      await tester.tap(find.byType(SwitchListTile));
+      await tester.pumpAndSettle();
+      expect(backdrops.last, [false, true]);
+      await tester.tap(find.text('Dark'));
+      await tester.pumpAndSettle();
+      expect(backdrops.last, [true, true]);
+      await tester.tap(find.byType(SwitchListTile));
+      await tester.pumpAndSettle();
+      expect(backdrops.last, [true, false]);
+      await tester.tap(find.byTooltip('Language'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tiếng Việt'));
+      await tester.pumpAndSettle();
+      expect(find.text('Ngôn ngữ ứng dụng'), findsOneWidget);
+      expect(writes, [
+        'setMaterial=acrylic',
+        'setAppearance=dark',
+        'setMaterial=solid',
+        'setLanguage=vi',
+      ]);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsView), findsNothing);
+      expect(find.text('my-project'), findsOneWidget);
+      expect(find.text('Scheme dùng chung'), findsOneWidget);
+    },
+  );
+
+  testWidgets('compact dialog closes with its close button and outside click', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(300, 280);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      windowChannel,
+      (_) async => false,
+    );
+    await tester.pumpWidget(const PomeCode());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(
+      ModalRoute.of(tester.element(find.byType(SettingsView)))!
+          .transitionDuration,
+      Duration.zero,
+    );
+    await tester.tap(find.byTooltip('Close settings'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsView), findsNothing);
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(3, 100));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsView), findsNothing);
+  });
+}

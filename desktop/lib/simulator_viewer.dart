@@ -7,6 +7,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'appearance.dart';
+import 'language.dart';
 import 'simulator_geometry.dart';
 
 File locatePomeCLI() {
@@ -100,10 +102,10 @@ Stream<T> newestFrames<T extends Object>(Stream<T> frames) {
 }
 
 class SimulatorViewer extends StatefulWidget {
-  const SimulatorViewer({super.key, required this.device, required this.title});
+  const SimulatorViewer({super.key, required this.device, this.title});
 
   final String device;
-  final String title;
+  final String? title;
 
   @override
   State<SimulatorViewer> createState() => _SimulatorViewerState();
@@ -604,9 +606,15 @@ class _SimulatorViewerState extends State<SimulatorViewer>
           onPointerUp: (event) => _pointerEvent('release', event, area),
           onPointerCancel: (event) => _pointerEvent('release', event, area),
           child: ColoredBox(
-            color: Colors.black,
+            color: size == null ? GlassPalette.of(context).well : Colors.black,
             child: size == null
-                ? const Icon(Icons.phone_iphone, size: 54)
+                ? Center(
+                    child: Icon(
+                      Icons.phone_iphone_rounded,
+                      size: 48,
+                      color: GlassPalette.of(context).accent,
+                    ),
+                  )
                 : texture == null
                 ? RawImage(image: _image, fit: BoxFit.contain)
                 : Center(
@@ -635,65 +643,131 @@ class _SimulatorViewerState extends State<SimulatorViewer>
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: Text(widget.title),
-      actions: [
-        PopupMenuButton<String>(
-          initialValue: _codec,
-          tooltip: 'Video codec',
-          onSelected: (codec) {
-            if (_codec == codec) return;
-            _codec = codec;
-            unawaited(_connect());
-          },
-          itemBuilder: (context) => const [
-            PopupMenuItem(value: 'h264', child: Text('H.264')),
-            PopupMenuItem(value: 'jpeg', child: Text('JPEG')),
-          ],
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Text(_codec == 'h264' ? 'H.264' : 'JPEG'),
+  Widget _toolbar() => LayoutBuilder(
+    builder: (context, constraints) {
+      final title = Text(
+        context.tr(widget.title ?? 'iPhone Simulator'),
+        style: sectionTitle,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
+      final controls = Wrap(
+        spacing: 5,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          PopupMenuButton<String>(
+            initialValue: _codec,
+            tooltip: context.tr('Video codec'),
+            onSelected: (codec) {
+              if (_codec == codec) return;
+              _codec = codec;
+              unawaited(_connect());
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(value: 'h264', child: Text('H.264')),
+              PopupMenuItem(value: 'jpeg', child: Text('JPEG')),
+            ],
+            child: _toolbarLabel(_codec == 'h264' ? 'H.264' : 'JPEG'),
           ),
-        ),
-        PopupMenuButton<int>(
-          initialValue: _frameRate,
-          tooltip: 'Maximum capture frame rate',
-          onSelected: (rate) {
-            if (_frameRate == rate) return;
-            _frameRate = rate;
-            unawaited(_connect());
-          },
-          itemBuilder: (context) => const [
-            PopupMenuItem(value: 30, child: Text('30 FPS max')),
-            PopupMenuItem(value: 60, child: Text('60 FPS max')),
-          ],
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Text('$_frameRate FPS max'),
+          PopupMenuButton<int>(
+            initialValue: _frameRate,
+            tooltip: context.tr('Maximum capture frame rate'),
+            onSelected: (rate) {
+              if (_frameRate == rate) return;
+              _frameRate = rate;
+              unawaited(_connect());
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(value: 30, child: Text(context.tr('30 FPS max'))),
+              PopupMenuItem(value: 60, child: Text(context.tr('60 FPS max'))),
+            ],
+            child: _toolbarLabel('$_frameRate FPS'),
           ),
-        ),
-        IconButton(
-          tooltip: 'Reconnect',
-          onPressed: _connect,
-          icon: const Icon(Icons.refresh),
-        ),
-      ],
-    ),
-    body: Column(
-      children: [
-        Expanded(child: _surface()),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Text(
-            _live ? '$_status · $_inputStatus' : _status,
+          IconButton(
+            tooltip: context.tr('Reconnect'),
+            onPressed: _connect,
+            icon: const Icon(Icons.refresh_rounded, size: 19),
+          ),
+        ],
+      );
+      return Padding(
+        padding: const EdgeInsets.only(left: 4),
+        child: constraints.maxWidth < 390
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [title, controls],
+              )
+            : Row(
+                children: [
+                  Expanded(child: title),
+                  const SizedBox(width: 8),
+                  controls,
+                ],
+              ),
+      );
+    },
+  );
+
+  Widget _toolbarLabel(String label) {
+    final muted = GlassPalette.of(context).muted;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 9),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
             style: TextStyle(
-              color: _live ? Theme.of(context).colorScheme.primary : null,
+              color: muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(width: 2),
+          Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: muted),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = GlassPalette.of(context);
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Padding(
+        padding: const EdgeInsets.all(12),
+        child: GlassPanel(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _toolbar(),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: _surface(),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 10, 4, 11),
+                  child: Text(
+                    _live
+                        ? '${context.message(_status)} · ${context.message(_inputStatus)}'
+                        : context.message(_status),
+                    style: TextStyle(
+                      color: _live ? colors.success : colors.muted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }

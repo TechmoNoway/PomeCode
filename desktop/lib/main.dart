@@ -4,55 +4,176 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'appearance.dart';
+import 'build_console.dart';
+import 'desktop_window.dart';
+import 'language.dart';
 import 'simulator_viewer.dart';
 
-const accent = Color(0xffdef680);
-const muted = Color(0xffaab3a9);
-const border = Color(0xff303632);
-
-void main(List<String> args) {
+Future<void> main(List<String> args) async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final simulator =
+      args.length == 3 &&
+      args.first == '--simulator-window' &&
+      args[1].startsWith('--device=');
+  final (appearance, language, material, transparency, panelOpacity) = await (
+    windowChannel.invokeMethod<String>('getAppearance'),
+    windowChannel.invokeMethod<String>('getLanguage'),
+    windowChannel.invokeMethod<String>('getMaterial'),
+    windowChannel.invokeMethod<int>('getTransparency'),
+    windowChannel.invokeMethod<int>('getPanelOpacity'),
+  ).wait;
   runApp(
-    args.length == 3 &&
-            args.first == '--simulator-window' &&
-            args[1].startsWith('--device=')
-        ? PomeCode(
-            simulatorDevice: args[1].substring('--device='.length),
-            simulatorTitle: args[2],
-          )
-        : const PomeCode(),
+    PomeCode(
+      simulatorDevice: simulator ? args[1].substring('--device='.length) : null,
+      simulatorTitle: simulator ? args[2] : null,
+      initialAppearance: appearanceMode(appearance),
+      initialLanguage: appLocale(language),
+      initialAcrylic: material != 'solid',
+      initialTransparency: transparency,
+      initialPanelOpacity: panelOpacity,
+    ),
   );
 }
 
-class PomeCode extends StatelessWidget {
-  const PomeCode({super.key, this.simulatorDevice, this.simulatorTitle});
+class PomeCode extends StatefulWidget {
+  const PomeCode({
+    super.key,
+    this.simulatorDevice,
+    this.simulatorTitle,
+    this.initialAppearance = ThemeMode.light,
+    this.initialLanguage = const Locale('en'),
+    this.initialAcrylic = true,
+    this.initialTransparency,
+    this.initialPanelOpacity,
+  });
 
   final String? simulatorDevice;
   final String? simulatorTitle;
+  final ThemeMode initialAppearance;
+  final Locale initialLanguage;
+  final bool initialAcrylic;
+  final int? initialTransparency, initialPanelOpacity;
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'PomeCode',
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: accent,
-        brightness: Brightness.dark,
-        surface: const Color(0xff171c19),
-      ).copyWith(primary: accent, onPrimary: const Color(0xff18200a)),
-      scaffoldBackgroundColor: const Color(0xff101411),
-      fontFamily: 'Segoe UI',
-      inputDecorationTheme: const InputDecorationTheme(
-        isDense: true,
-        border: OutlineInputBorder(),
-      ),
-    ),
-    home: simulatorDevice == null
-        ? const Workspace()
-        : SimulatorViewer(
-            device: simulatorDevice!,
-            title: simulatorTitle ?? 'iPhone Simulator',
+  State<PomeCode> createState() => _PomeCodeState();
+}
+
+class _PomeCodeState extends State<PomeCode> {
+  static final _lightTheme = workspaceTheme(Brightness.light);
+  static final _darkTheme = workspaceTheme(Brightness.dark);
+
+  late ThemeMode _appearance;
+  late Locale _language;
+  late bool _acrylic;
+  final _savedLevels = <GlassLevel, int>{};
+  final _previewLevels = <GlassLevel, int>{};
+  final _navigator = GlobalKey<NavigatorState>();
+  bool _maximized = false;
+  bool _maximizeHovered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _appearance = widget.initialAppearance;
+    _language = widget.initialLanguage;
+    _acrylic = widget.initialAcrylic;
+    _savedLevels[GlassLevel.transparency] = GlassLevel.transparency.read(
+      widget.initialTransparency,
+    );
+    _savedLevels[GlassLevel.panelOpacity] = GlassLevel.panelOpacity.read(
+      widget.initialPanelOpacity,
+    );
+    windowChannel.setMethodCallHandler((call) async {
+      switch (call.method) {
+        case 'appearanceChanged':
+          setState(() => _appearance = appearanceMode(call.arguments));
+        case 'languageChanged':
+          setState(() => _language = appLocale(call.arguments));
+        case 'materialChanged':
+          setState(() => _acrylic = call.arguments != 'solid');
+        case 'transparencyChanged':
+          setState(
+            () => _savedLevels[GlassLevel.transparency] = GlassLevel
+                .transparency
+                .read(call.arguments),
+          );
+        case 'panelOpacityChanged':
+          setState(
+            () => _savedLevels[GlassLevel.panelOpacity] = GlassLevel
+                .panelOpacity
+                .read(call.arguments),
+          );
+        case 'maximizedChanged':
+          setState(() => _maximized = call.arguments == true);
+        case 'maximizeHovered':
+          setState(() => _maximizeHovered = call.arguments == true);
+      }
+    });
+  }
+
+  int _level(GlassLevel level) => _previewLevels[level] ?? _savedLevels[level]!;
+
+  void _previewLevel(GlassLevel level, int value) {
+    if (_level(level) != value) setState(() => _previewLevels[level] = value);
+  }
+
+  Future<void> _saveLevel(GlassLevel level, int value) async {
+    try {
+      await windowChannel.invokeMethod<void>(level.method, value);
+      if (mounted) setState(() => _savedLevels[level] = value);
+    } finally {
+      if (mounted && _previewLevels[level] == value) {
+        setState(() => _previewLevels.remove(level));
+      }
+    }
+  }
+
+  void _clearPreview() {
+    if (_previewLevels.isNotEmpty) setState(_previewLevels.clear);
+  }
+
+  @override
+  void dispose() {
+    windowChannel.setMethodCallHandler(null);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final device = widget.simulatorDevice;
+    return AppearancePreferences(
+      mode: _appearance,
+      acrylic: _acrylic,
+      transparency: _level(GlassLevel.transparency),
+      panelOpacity: _level(GlassLevel.panelOpacity),
+      previewLevel: _previewLevel,
+      saveLevel: _saveLevel,
+      clearPreview: _clearPreview,
+      child: MaterialApp(
+        navigatorKey: _navigator,
+        title: 'PomeCode',
+        debugShowCheckedModeBanner: false,
+        theme: _lightTheme,
+        darkTheme: _darkTheme,
+        themeMode: _appearance,
+        locale: _language,
+        supportedLocales: supportedLanguages,
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        builder: (context, navigator) => Overlay.wrap(
+          child: DesktopWindow(
+            navigator: _navigator,
+            maximized: _maximized,
+            maximizeHovered: _maximizeHovered,
+            child: navigator!,
           ),
-  );
+        ),
+        home: device == null
+            ? const Workspace()
+            : SimulatorViewer(device: device, title: widget.simulatorTitle),
+      ),
+    );
+  }
 }
 
 typedef Device = ({String id, String name, String runtime, String state});
@@ -120,7 +241,10 @@ class _WorkspaceState extends State<Workspace> {
 
   Future<void> _chooseProject() async {
     try {
-      final path = await _picker.invokeMethod<String>('choose');
+      final path = await _picker.invokeMethod<String>(
+        'choose',
+        context.tr('Choose a project folder'),
+      );
       if (path == null || !mounted) return;
       final flutter = File('$path\\pubspec.yaml').existsSync();
       final targets = flutter
@@ -322,74 +446,198 @@ class _WorkspaceState extends State<Workspace> {
     }
   }
 
-  Widget _panel(Widget child) => Container(
-    decoration: BoxDecoration(
-      color: const Color(0xff171c19),
-      border: Border.all(color: border),
-      borderRadius: BorderRadius.circular(14),
-    ),
-    child: child,
+  Widget _sectionHeading(IconData icon, String title) => Row(
+    children: [
+      IconTile(icon),
+      const SizedBox(width: 10),
+      Expanded(child: Text(context.tr(title), style: sectionTitle)),
+    ],
   );
 
-  Widget _project() => _panel(
-    ListView(
+  Widget _project({required bool scrollable}) {
+    final colors = GlassPalette.of(context);
+    final form = Padding(
       padding: const EdgeInsets.all(20),
-      children: [
-        const Text('Project', style: _heading),
-        const SizedBox(height: 18),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _source,
-                enabled: !_busy,
-                decoration: const InputDecoration(labelText: 'Project folder'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _sectionHeading(Icons.folder_outlined, 'Project'),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _source,
+                  enabled: !_busy,
+                  decoration: InputDecoration(
+                    labelText: context.tr('Project folder'),
+                  ),
+                ),
               ),
-            ),
-            IconButton(
-              tooltip: 'Browse project folders',
-              onPressed: _busy ? null : _chooseProject,
-              icon: const Icon(Icons.folder_open_outlined),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(value: true, label: Text('Flutter')),
-            ButtonSegment(value: false, label: Text('Xcode')),
-          ],
-          selected: {_flutter},
-          onSelectionChanged: _busy
-              ? null
-              : (value) => setState(() => _flutter = value.single),
-        ),
-        if (!_flutter) ...[
-          const SizedBox(height: 12),
-          TextField(
-            controller: _target,
-            enabled: !_busy,
-            decoration: const InputDecoration(
-              labelText: 'Project or workspace path',
-            ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: _busy ? null : _chooseProject,
+                child: Text(context.tr('Browse…')),
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _scheme,
-            enabled: !_busy,
-            decoration: const InputDecoration(labelText: 'Shared scheme'),
+          const SizedBox(height: 10),
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(
+                value: true,
+                icon: FlutterLogo(size: 16),
+                label: Text('Flutter'),
+              ),
+              ButtonSegment(
+                value: false,
+                icon: Icon(Icons.code_rounded, size: 17),
+                label: Text('Xcode'),
+              ),
+            ],
+            selected: {_flutter},
+            expandedInsets: EdgeInsets.zero,
+            showSelectedIcon: false,
+            style: ButtonStyle(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              visualDensity: VisualDensity.standard,
+              minimumSize: const WidgetStatePropertyAll(Size(0, 34)),
+              side: WidgetStatePropertyAll(BorderSide(color: colors.hairline)),
+              shape: WidgetStatePropertyAll(
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+              ),
+              backgroundColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.selected)
+                    ? Color.alphaBlend(
+                        colors.accent.withValues(alpha: 0.10),
+                        colors.surface,
+                      )
+                    : colors.well,
+              ),
+              foregroundColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.disabled)) return colors.muted;
+                return states.contains(WidgetState.selected)
+                    ? colors.accent
+                    : colors.muted;
+              }),
+            ),
+            onSelectionChanged: _busy
+                ? null
+                : (value) => setState(() => _flutter = value.single),
+          ),
+          AnimatedSize(
+            duration: motionDuration(context, 180),
+            alignment: Alignment.topCenter,
+            curve: Curves.easeOutCubic,
+            child: _flutter
+                ? const SizedBox.shrink()
+                : Column(
+                    children: [
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _target,
+                        enabled: !_busy,
+                        decoration: InputDecoration(
+                          labelText: context.tr('Project or workspace path'),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _scheme,
+                        enabled: !_busy,
+                        decoration: InputDecoration(
+                          labelText: context.tr('Shared scheme'),
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Divider(height: 1),
+          ),
+          _sectionHeading(Icons.phone_iphone_rounded, 'iPhone Simulator'),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(child: _deviceField()),
+              const SizedBox(width: 8),
+              Tooltip(
+                message: context.tr('Refresh devices'),
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(40, 40),
+                  ),
+                  onPressed: _busy ? null : _findDevices,
+                  child: const Icon(Icons.refresh_rounded, size: 18),
+                ),
+              ),
+            ],
+          ),
+          if (scrollable) const Spacer(),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Divider(height: 1),
+          ),
+          FilledButton.icon(
+            onPressed: _busy ? null : _run,
+            icon: const Icon(Icons.play_arrow_rounded, size: 21),
+            label: Text(context.tr('Run on iPhone')),
+          ),
+          const SizedBox(height: 4),
+          OutlinedButton.icon(
+            onPressed: _openSimulatorWindow,
+            icon: const Icon(Icons.open_in_new_rounded, size: 16),
+            label: Text(context.tr('Open Simulator Window')),
+          ),
+          const SizedBox(height: 2),
+          TextButton.icon(
+            onPressed: _busy
+                ? null
+                : () => _action(
+                    ['xcode'],
+                    'Opening Xcode…',
+                    (_) => 'Xcode opened.',
+                  ),
+            icon: const Icon(Icons.code_rounded, size: 17),
+            label: Text(context.tr('Open Xcode')),
           ),
         ],
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 20),
-          child: Divider(height: 1, color: border),
-        ),
-        const Text('iPhone Simulator', style: _heading),
-        const SizedBox(height: 10),
-        DropdownButton<String>(
+      ),
+    );
+    return GlassPanel(
+      child: scrollable
+          ? CustomScrollView(
+              slivers: [SliverFillRemaining(hasScrollBody: false, child: form)],
+            )
+          : form,
+    );
+  }
+
+  Widget _deviceField() {
+    final colors = GlassPalette.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.field,
+        border: Border.all(color: colors.hairline),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
           value: _device,
+          borderRadius: BorderRadius.circular(10),
           isExpanded: true,
-          hint: const Text('Automatic device selection'),
+          isDense: true,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+          style: Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(color: colors.ink, fontSize: 13),
+          hint: Text(
+            context.tr('Automatic device selection'),
+            style: TextStyle(color: colors.muted),
+            overflow: TextOverflow.ellipsis,
+          ),
           items: _devices
               .map(
                 (device) => DropdownMenuItem(
@@ -403,183 +651,197 @@ class _WorkspaceState extends State<Workspace> {
               .toList(),
           onChanged: _busy ? null : (value) => setState(() => _device = value),
         ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            onPressed: _busy ? null : _findDevices,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Refresh devices'),
-          ),
-        ),
-        const SizedBox(height: 18),
-        FilledButton.icon(
-          onPressed: _busy ? null : _run,
-          icon: const Icon(Icons.play_arrow_rounded),
-          label: const Text('Run on iPhone'),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(
-          onPressed: _openSimulatorWindow,
-          icon: const Icon(Icons.phone_iphone, size: 18),
-          label: const Text('Open Simulator Window'),
-        ),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(
-          onPressed: _busy
-              ? null
-              : () => _action(
-                  ['xcode'],
-                  'Opening Xcode…',
-                  (_) => 'Xcode opened.',
-                ),
-          icon: const Icon(Icons.open_in_new_rounded, size: 18),
-          label: const Text('Open Xcode'),
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
-  Widget _output() => _panel(
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 12, 12),
-          child: Row(
-            children: [
-              const Icon(Icons.terminal, color: muted, size: 20),
-              const SizedBox(width: 10),
-              const Text('Build output', style: _heading),
-              const Spacer(),
-              IconButton(
-                tooltip: 'Copy build output',
-                onPressed: _logs.isEmpty
-                    ? null
-                    : () => Clipboard.setData(
-                        ClipboardData(text: _logs.join('\n')),
-                      ),
-                icon: const Icon(Icons.content_copy_outlined, size: 18),
-              ),
-            ],
-          ),
-        ),
-        const Divider(height: 1, color: border),
-        Expanded(
-          child: ColoredBox(
-            color: const Color(0xff111612),
-            child: _logs.isEmpty
-                ? const Center(
-                    child: Text(
-                      'Build logs will appear here.',
-                      style: TextStyle(color: muted),
-                    ),
-                  )
-                : Scrollbar(
-                    controller: _scroll,
-                    child: SingleChildScrollView(
-                      controller: _scroll,
-                      padding: const EdgeInsets.all(20),
-                      child: SelectableText(
-                        _logs.join('\n'),
-                        style: const TextStyle(
-                          fontFamily: 'Consolas',
-                          fontSize: 12,
-                          height: 1.5,
+  Widget _output() {
+    final colors = GlassPalette.of(context);
+    return GlassPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 14, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _sectionHeading(
+                    Icons.terminal_rounded,
+                    'Build output',
+                  ),
+                ),
+                IconButton(
+                  tooltip: context.tr('Copy build output'),
+                  onPressed: _logs.isEmpty
+                      ? null
+                      : () => Clipboard.setData(
+                          ClipboardData(text: _logs.join('\n')),
                         ),
-                      ),
+                  icon: const Icon(Icons.content_copy_outlined, size: 18),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(13, 0, 13, 0),
+              child: BuildConsole(lines: _logs, scroll: _scroll),
+            ),
+          ),
+          if (_busy)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 20),
+              child: LinearProgressIndicator(minHeight: 2),
+            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            child: Row(
+              children: [
+                Icon(
+                  _failed ? Icons.error_outline_rounded : Icons.circle,
+                  size: _failed ? 16 : 7,
+                  color: _failed
+                      ? Theme.of(context).colorScheme.error
+                      : _busy
+                      ? colors.accent
+                      : colors.success,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Tooltip(
+                    message: context.message(_status),
+                    excludeFromSemantics: true,
+                    child: Text(
+                      context.message(_status),
+                      style: TextStyle(color: colors.muted, fontSize: 13),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-          ),
-        ),
-        if (_busy) const LinearProgressIndicator(minHeight: 2),
-        const Divider(height: 1, color: border),
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Icon(
-                _failed ? Icons.error_outline : Icons.circle,
-                size: _failed ? 18 : 8,
-                color: _failed ? Theme.of(context).colorScheme.error : accent,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(_status, style: const TextStyle(color: muted)),
-              ),
-            ],
-          ),
-        ),
-      ],
-    ),
-  );
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    body: Padding(
-      padding: const EdgeInsets.fromLTRB(28, 24, 28, 24),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: accent,
-                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: const Icon(Icons.code_rounded, color: Color(0xff18200a)),
-              ),
-              const SizedBox(width: 12),
-              const Text(
-                'PomeCode',
-                style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
-              ),
-              const Spacer(),
-              Icon(
-                Icons.circle,
-                size: 8,
-                color: _vmState == 'running' ? accent : muted,
-              ),
-              const SizedBox(width: 8),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 240),
-                child: Text(
-                  '$_vm · $_vmState',
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: muted),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                if (constraints.maxWidth < 640) {
-                  return Column(
-                    children: [
-                      Expanded(child: _project()),
-                      const SizedBox(height: 12),
-                      Expanded(child: _output()),
-                    ],
-                  );
-                }
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SizedBox(width: 336, child: _project()),
-                    const SizedBox(width: 16),
-                    Expanded(child: _output()),
-                  ],
-                );
-              },
+              ],
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _vmStatus() {
+    final colors = GlassPalette.of(context);
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 260),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: colors.field,
+        border: Border.all(color: colors.border),
+        borderRadius: BorderRadius.circular(30),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.dns_outlined, size: 16, color: colors.muted),
+          const SizedBox(width: 7),
+          Flexible(
+            child: Text(
+              _vm,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: colors.muted,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(width: 1, height: 13, color: colors.hairline),
+          const SizedBox(width: 8),
+          Icon(
+            Icons.circle,
+            size: 6,
+            color: _vmState == 'running' ? colors.success : colors.muted,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            context.tr(_vmState),
+            style: TextStyle(color: colors.muted, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _header({required bool narrow}) {
+    final heading = Text(
+      context.tr('Workspace'),
+      style: TextStyle(
+        fontSize: narrow ? 30 : 38,
+        height: 1.1,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -1.45,
+      ),
+    );
+    final status = _vmStatus();
+    if (narrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [heading, const SizedBox(height: 10), status],
+      );
+    }
+    return Row(
+      children: [
+        Expanded(child: heading),
+        const SizedBox(width: 12),
+        status,
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.transparent,
+    body: LayoutBuilder(
+      builder: (context, constraints) {
+        final compact =
+            constraints.maxWidth < 740 || constraints.maxHeight < 410;
+        final heading = _header(narrow: constraints.maxWidth < 580);
+        if (compact) {
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
+            children: [
+              heading,
+              const SizedBox(height: 14),
+              _project(scrollable: false),
+              const SizedBox(height: 14),
+              SizedBox(height: 340, child: _output()),
+            ],
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(30, 24, 30, 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              heading,
+              const SizedBox(height: 20),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(
+                      width: constraints.maxWidth >= 1000 ? 368 : 320,
+                      child: _project(scrollable: true),
+                    ),
+                    const SizedBox(width: 17),
+                    Expanded(child: _output()),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     ),
   );
 }
-
-const _heading = TextStyle(fontSize: 16, fontWeight: FontWeight.w600);
