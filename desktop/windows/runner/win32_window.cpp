@@ -18,7 +18,6 @@ constexpr const wchar_t kWindowClassName[] = L"POMECODE_WIN32_WINDOW";
 constexpr int kTitleBarHeight = 42;
 constexpr int kCaptionButtonWidth = 44;
 constexpr int kCaptionButtonCount = 4;
-constexpr int kLauncherCloseArea = 42;
 constexpr DWORD kWorkspaceResizeStyle = WS_THICKFRAME | WS_MAXIMIZEBOX;
 constexpr UINT kFrameChangeFlags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
 const Win32Window::Size kLauncherSize(762, 474);
@@ -93,7 +92,7 @@ LRESULT CaptionHitTest(HWND window, LPARAM position) {
     }
   }
   if (!can_maximize) {
-    return point.x < Scale(kLauncherCloseArea, scale) ? HTCLIENT : HTCAPTION;
+    return HTCLIENT;  // Flutter hit-tests the launcher background and overlays.
   }
   if (from_right > Scale(kCaptionButtonWidth * kCaptionButtonCount, scale)) {
     return HTCAPTION;

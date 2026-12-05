@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -271,29 +272,47 @@ class ProjectLauncher extends StatelessWidget {
               alpha: AppearancePreferences.of(context).panelOpacity / 200,
             )
           : const Color(0xff2c2c30),
-      child: recent.isEmpty
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  context.tr(
-                    loadingRecents
-                        ? 'Loading recent projects…'
-                        : 'No Recent Projects',
-                  ),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: _muted, fontSize: 13),
-                ),
-              ),
-            )
-          : ListView.builder(
-              shrinkWrap: narrow,
-              primary: false,
-              physics: narrow ? const NeverScrollableScrollPhysics() : null,
-              padding: const EdgeInsets.fromLTRB(10, 44, 10, 10),
-              itemCount: recent.length,
-              itemBuilder: (_, index) => _recentItem(context, recent[index]),
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          final content = ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: bounds.hasBoundedHeight
+                  ? bounds.maxHeight
+                  : bounds.minHeight,
             ),
+            child: _DragBackground(
+              child: recent.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          context.tr(
+                            loadingRecents
+                                ? 'Loading recent projects…'
+                                : 'No Recent Projects',
+                          ),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: _muted, fontSize: 13),
+                        ),
+                      ),
+                    )
+                  : Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 44, 10, 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final project in recent)
+                            _recentItem(context, project),
+                        ],
+                      ),
+                    ),
+            ),
+          );
+          return narrow
+              ? content
+              : SingleChildScrollView(primary: false, child: content);
+        },
+      ),
     );
   }
 
@@ -306,19 +325,26 @@ class ProjectLauncher extends StatelessWidget {
                 alpha: AppearancePreferences.of(context).panelOpacity / 100,
               )
             : const Color(0xff1b1d20),
-        child: Center(child: _identityAndActions(context, narrow: narrow)),
+        child: _DragBackground(
+          child: Center(child: _identityAndActions(context, narrow: narrow)),
+        ),
       );
       if (narrow) {
         return SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              primary,
-              ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 110),
-                child: _recents(context, narrow: true),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: size.maxHeight),
+            child: _DragBackground(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  primary,
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 110),
+                    child: _recents(context, narrow: true),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         );
       }
@@ -426,4 +452,31 @@ class ProjectLauncher extends StatelessWidget {
       ),
     );
   }
+}
+
+// Let the foreground hit-test first so controls, even disabled ones, keep
+// their full bounds. The native move starts only on exposed background.
+class _DragBackground extends StatelessWidget {
+  const _DragBackground({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.passthrough,
+    children: [
+      Positioned.fill(
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) {
+            if (event.kind == PointerDeviceKind.mouse &&
+                event.buttons == kPrimaryMouseButton) {
+              windowChannel.invokeMethod<void>('dragLauncher');
+            }
+          },
+        ),
+      ),
+      child,
+    ],
+  );
 }

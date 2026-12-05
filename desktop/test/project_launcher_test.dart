@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pomecode_desktop/appearance.dart';
 import 'package:pomecode_desktop/project_launcher.dart';
+import 'package:pomecode_desktop/desktop_window.dart';
 import 'package:pomecode_desktop/recent_projects.dart';
 
 void main() {
@@ -46,6 +47,72 @@ void main() {
       expect(rect.size, const Size(358, 38));
     }
   });
+
+  testWidgets('desktop move begins only on exposed launcher background', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(762, 474);
+    addTearDown(tester.view.reset);
+    final calls = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(windowChannel, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(windowChannel, null));
+    const project = RecentProject(path: 'folder/example', flutter: true);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ProjectLauncher(
+          recent: const [project],
+          loadingRecents: false,
+          busy: false,
+          onBrowse: () => calls.add('browse'),
+          onOpenPath: (_) {},
+          onOpenRecent: (_) => calls.add('recent'),
+          onRemoveRecent: (_) => calls.add('remove'),
+        ),
+      ),
+    );
+    Future<void> mouseClick(Offset at) async {
+      final gesture = await tester.startGesture(
+        at,
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.up();
+      await tester.pump();
+    }
+
+    for (final point in const [
+      Offset(300, 20),
+      Offset(35, 270),
+      Offset(237, 337),
+      Offset(600, 360),
+    ]) {
+      await mouseClick(point);
+    }
+    expect(calls, List.filled(4, 'dragLauncher'));
+    calls.clear();
+    for (final target in [
+      find.byType(Image),
+      find.text('PomeCode'),
+      find.text('Create New Project…'),
+      find.text('Open Existing Project…'),
+      find.text('example'),
+      find.byTooltip('Remove from recent projects'),
+      find.byTooltip('Close'),
+    ]) {
+      await mouseClick(tester.getCenter(target));
+    }
+    expect(calls, ['browse', 'recent', 'remove', 'close']);
+    calls.clear();
+    await tester.tapAt(const Offset(35, 270), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Enter folder path'), findsOneWidget);
+    await mouseClick(const Offset(60, 200));
+    expect(calls, isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('manual paths and recent removal work in a short narrow window', (
     tester,
