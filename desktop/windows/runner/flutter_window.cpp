@@ -209,12 +209,13 @@ bool FlutterWindow::OnCreate() {
       &flutter::StandardMethodCodec::GetInstance());
   window.SetMethodCallHandler([this](const auto& call, auto result) {
     const auto& method = call.method_name();
-    if (method == "dragLauncher" && !simulator_window_) {
+    if ((method == "dragLauncher" || method == "dragWorkspace") && !simulator_window_) {
       const HWND window = GetHandle();
       const HWND content = flutter_controller_->view()->GetNativeWindow();
       POINT cursor;
       const int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-      if (!(GetWindowLongPtr(window, GWL_STYLE) & WS_MAXIMIZEBOX) &&
+      if (((GetWindowLongPtr(window, GWL_STYLE) & WS_MAXIMIZEBOX) != 0) ==
+              (method == "dragWorkspace") &&
           (GetAsyncKeyState(button) & 0x8000) && GetCursorPos(&cursor)) {
         // Windows consumes the release during its modal move loop. End the
         // Flutter mouse sequence before handing the held button to the caption.

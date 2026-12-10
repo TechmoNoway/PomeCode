@@ -2,23 +2,28 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'appearance.dart';
 import 'build_console.dart';
 import 'build_log.dart';
-import 'dependencies_panel.dart';
 import 'desktop_window.dart';
 import 'git_clone_dialog.dart';
 import 'language.dart';
+import 'new_project.dart';
 import 'pome_cli.dart';
 import 'project_editor.dart';
 import 'project_launcher.dart';
 import 'project_schemes.dart';
 import 'project_tree.dart';
 import 'recent_projects.dart';
-import 'scheme_picker.dart';
 import 'simulator_viewer.dart';
+import 'workspace_navigators.dart';
+import 'workspace_canvas.dart';
+import 'workspace_panel.dart';
+import 'storyboard.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -85,6 +90,7 @@ class PomeCode extends StatefulWidget {
 class _PomeCodeState extends State<PomeCode> {
   static final _lightTheme = workspaceTheme(Brightness.light);
   static final _darkTheme = workspaceTheme(Brightness.dark);
+  static final _midnightTheme = workspaceTheme(Brightness.dark, midnight: true);
 
   late ThemeMode _appearance;
   late Locale _language;
@@ -190,17 +196,30 @@ class _PomeCodeState extends State<PomeCode> {
             maximized: _maximized,
             maximizeHovered: _maximizeHovered,
             launcher: device == null && _launcherMode,
+            workspace: device == null && !_launcherMode,
             child: navigator!,
           ),
         ),
         home: device == null
-            ? Workspace(
-                version: widget.version,
-                recentProjects: widget.recentProjects,
-                onLauncherChanged: (launcher) => setState(() {
-                  _launcherMode = launcher;
-                  _maximizeHovered = false;
-                }),
+            ? Builder(
+                builder: (context) {
+                  final theme = Theme.of(context);
+                  return Theme(
+                    data: !_launcherMode && theme.brightness == Brightness.dark
+                        ? _midnightTheme
+                        : theme,
+                    child: Workspace(
+                      version: widget.version,
+                      recentProjects: widget.recentProjects,
+                      maximized: _maximized,
+                      maximizeHovered: _maximizeHovered,
+                      onLauncherChanged: (launcher) => setState(() {
+                        _launcherMode = launcher;
+                        _maximizeHovered = false;
+                      }),
+                    ),
+                  );
+                },
               )
             : SimulatorViewer(device: device, title: widget.simulatorTitle),
       ),
@@ -210,32 +229,56 @@ class _PomeCodeState extends State<PomeCode> {
 
 typedef Device = ({String id, String name, String runtime, String state});
 
+enum _BuildMode { build, run }
+
+enum _WorkspaceTool {
+  builds('Builds', Icons.layers_outlined),
+  devices('Devices', Icons.phone_iphone_outlined);
+
+  const _WorkspaceTool(this.label, this.icon);
+
+  final String label;
+  final IconData icon;
+}
+
 class Workspace extends StatefulWidget {
   const Workspace({
     super.key,
     this.version,
     this.recentProjects,
     this.onLauncherChanged,
+    this.maximized = false,
+    this.maximizeHovered = false,
   });
 
   final String? version;
 
   final RecentProjectsStore? recentProjects;
   final ValueChanged<bool>? onLauncherChanged;
+  final bool maximized;
+  final bool maximizeHovered;
 
   @override
   State<Workspace> createState() => _WorkspaceState();
 }
 
-class _WorkspaceState extends State<Workspace>
-    with SingleTickerProviderStateMixin {
+class _WorkspaceState extends State<Workspace> {
   final _target = TextEditingController();
   final _scheme = TextEditingController();
   final _buildLog = BuildLog();
   final _editor = ProjectEditorController();
-  late final TabController _sidebarTabs;
+  int _sidebarIndex = 0;
   late final RecentProjectsStore _recentProjects;
-  final _consoleKey = GlobalKey();
+  final _toolTabs = <_WorkspaceTool>{};
+  _WorkspaceTool? _activeTool;
+  WorkspacePanelTab? _panelTab;
+  bool _showPanel = false;
+  final _menuToggleFocus = FocusNode(debugLabel: 'Workspace menu toggle');
+  final _firstMenuFocus = FocusNode(debugLabel: 'First workspace menu');
+  final _searchFocus = FocusNode(debugLabel: 'Project search');
+  final _menuBarController = MenuController();
+  final _fileMenuController = MenuController();
+  FocusNode? _focusBeforeMenu;
   List<RecentProject> _recent = [];
   int _recentRequest = 0;
   bool _loadingRecent = true;
@@ -246,10 +289,22 @@ class _WorkspaceState extends State<Workspace>
   bool _closingProject = false;
   bool _openingConsole = false;
   bool _waitingForLogin = false;
-  bool _startingBuild = false;
+  _BuildMode? _activeBuild;
   bool _packingSource = false;
   bool _showFiles = true;
+  bool _showInspector = false;
+  bool _showCanvas = false;
+  bool _showMenus = false;
+  Process? _debugProcess;
+  bool _debugStopped = false;
+  String? _debugFunction;
+  List<dynamic> _debugVariables = [];
+  String? _runningBundle;
+  double _navigatorFraction = .20;
+  double _inspectorFraction = .154;
+  double _canvasFraction = .49;
   bool _loadingSchemes = false;
+  bool _refreshingDevices = false;
   bool _manualScheme = false;
   int _schemeRequest = 0;
   List<String> _schemes = [];
@@ -262,6 +317,11 @@ class _WorkspaceState extends State<Workspace>
   int? _vmPID;
   Timer? _vmStatusTimer;
   int _vmStatusRequest = 0;
+  int _guestRequest = 0;
+  bool? _guestConnected;
+  bool _checkingGuest = false;
+  bool? _lastBuildSucceeded;
+  String? _lastBuildDetail;
   String _status = 'Ready';
   bool _busy = false;
   bool _stoppingVM = false;
@@ -271,7 +331,6 @@ class _WorkspaceState extends State<Workspace>
   @override
   void initState() {
     super.initState();
-    _sidebarTabs = TabController(length: 2, vsync: this);
     _recentProjects = widget.recentProjects ?? RecentProjectsStore.local();
     macOSProfileChanges.addListener(_profileChanged);
     unawaited(
@@ -282,21 +341,64 @@ class _WorkspaceState extends State<Workspace>
   @override
   void dispose() {
     macOSProfileChanges.removeListener(_profileChanged);
+    _debugProcess?.stdin.close();
     _vmStatusTimer?.cancel();
+    _menuToggleFocus.dispose();
+    _firstMenuFocus.dispose();
+    _searchFocus.dispose();
     _target.dispose();
     _scheme.dispose();
-    _sidebarTabs.dispose();
     _buildLog.dispose();
     _editor.dispose();
     super.dispose();
   }
 
   void _profileChanged() {
-    setState(() => _vmState = 'Unknown');
+    setState(() {
+      _vmState = 'Unknown';
+      _resetGuestConnection();
+    });
     _refreshVM();
   }
 
-  Future<void> _refreshVM() async {
+  void _resetGuestConnection() {
+    _guestRequest++;
+    _guestConnected = null;
+    _checkingGuest = false;
+  }
+
+  Future<void> _probeGuest() async {
+    if (_projectRoot == null || _checkingGuest) return;
+    final request = ++_guestRequest;
+    setState(() => _checkingGuest = true);
+    bool? connected;
+    try {
+      final result = await runPome(['doctor', '--json']);
+      if (result.exitCode == 0) {
+        final report =
+            jsonDecode(result.stdout as String) as Map<String, dynamic>;
+        final checks = report['checks'] as List<dynamic>;
+        final ssh = checks.whereType<Map<String, dynamic>>().firstWhere(
+          (entry) => entry['id'] == 'ssh',
+          orElse: () => const {},
+        );
+        connected = switch (ssh['status']) {
+          'ready' => true,
+          'action' => false,
+          _ => null,
+        };
+      }
+    } catch (_) {
+      // VM state remains available when the connection report cannot be read.
+    }
+    if (!mounted || request != _guestRequest) return;
+    setState(() {
+      _checkingGuest = false;
+      _guestConnected = connected;
+    });
+  }
+
+  Future<void> _refreshVM({bool checkConnection = false}) async {
     if (_projectRoot == null) return;
     final request = ++_vmStatusRequest;
     _vmStatusTimer?.cancel();
@@ -310,18 +412,31 @@ class _WorkspaceState extends State<Workspace>
       );
       if (!mounted || request != _vmStatusRequest) return;
       if (result.exitCode != 0) {
-        setState(() => _vmState = 'Unknown');
+        setState(() {
+          _vmState = 'Unknown';
+          _resetGuestConnection();
+        });
         return;
       }
       final vm = jsonDecode(result.stdout as String) as Map<String, dynamic>;
+      final state = vm['state'] as String;
+      final pid = vm['pid'] as int?;
+      final changed = _vmState != state || _vmPID != pid;
       setState(() {
         _vm = vm['name'] as String;
-        _vmState = vm['state'] as String;
-        _vmPID = vm['pid'] as int?;
+        _vmState = state;
+        _vmPID = pid;
+        if (changed) _resetGuestConnection();
       });
+      if (state == 'running' && (changed || checkConnection)) {
+        unawaited(_probeGuest());
+      }
     } catch (_) {
       if (mounted && request == _vmStatusRequest) {
-        setState(() => _vmState = 'Unknown');
+        setState(() {
+          _vmState = 'Unknown';
+          _resetGuestConnection();
+        });
       }
     } finally {
       if (mounted && cli != null && request == _vmStatusRequest) {
@@ -356,29 +471,22 @@ class _WorkspaceState extends State<Workspace>
       _failed = false;
     });
     try {
-      final path = await filePickerChannel.invokeMethod<String>(
+      final options = await chooseProjectOptions(context);
+      if (!mounted || options == null) return;
+      final parent = await filePickerChannel.invokeMethod<String>(
         'choose',
-        context.tr('Choose an empty folder for the new Flutter project'),
+        context.tr('Choose a location for the new project'),
       );
-      if (path == null || !mounted) return;
-      final directory = Directory(path);
-      if (!await directory.list().isEmpty) {
-        _error('Choose an empty folder to create a project.');
-        return;
-      }
-      final result = await Process.run(
-        Platform.isWindows ? 'flutter.bat' : 'flutter',
-        ['create', '--platforms=ios', '--no-pub', '.'],
-        workingDirectory: directory.path,
-      );
+      if (!mounted || parent == null) return;
+      final path = await createAppProject(parent, options);
       if (!mounted) return;
-      if (result.exitCode == 0) {
-        await _openProject(path);
-      } else {
-        _error(
-          result.stderr.toString().trim().isEmpty
-              ? 'Could not create the Flutter project.'
-              : result.stderr.toString().trim(),
+      await _openProject(path);
+      if (mounted &&
+          _projectRoot != null &&
+          options.interface != 'Flutter' &&
+          await FileSystemEntity.identical(_projectRoot!, path)) {
+        await _openFile(
+          '${options.name}/${options.interface == 'SwiftUI' ? 'ContentView.swift' : 'Main.storyboard'}',
         );
       }
     } on ProcessException {
@@ -455,11 +563,23 @@ class _WorkspaceState extends State<Workspace>
           : '';
       _editor.clear();
       _buildLog.start();
-      _sidebarTabs.index = 0;
+      _sidebarIndex = 0;
       setState(() {
         _projectRoot = root;
         _buildStartedAt = null;
         _showFiles = true;
+        _showInspector = false;
+        _toolTabs.clear();
+        _activeTool = null;
+        _panelTab = null;
+        _showPanel = false;
+        _showCanvas = false;
+        _showMenus = false;
+        _lastBuildSucceeded = null;
+        _lastBuildDetail = null;
+        _runningBundle = null;
+        _lastRunDevice = null;
+        _lastRunDeviceName = null;
         _flutter = flutter;
         _target.text = target;
         _scheme.clear();
@@ -524,12 +644,14 @@ class _WorkspaceState extends State<Workspace>
       if (!await _canCloseProject() || !mounted) return;
       _editor.clear();
       _buildLog.start();
-      _sidebarTabs.index = 0;
+      _sidebarIndex = 0;
       _vmStatusRequest++;
       _schemeRequest++;
       _vmStatusTimer?.cancel();
       setState(() {
         _projectRoot = null;
+        _focusBeforeMenu = null;
+        _resetGuestConnection();
         _loadingSchemes = false;
         _vmState = 'Unknown';
         _failed = false;
@@ -657,6 +779,7 @@ class _WorkspaceState extends State<Workspace>
     String pending,
     String Function(String) onSuccess, {
     bool captureBuildOutput = false,
+    bool debugSession = false,
   }) async {
     if (_busy) return null;
     setState(() {
@@ -673,7 +796,23 @@ class _WorkspaceState extends State<Workspace>
         pomeArguments(['--events', ...args]),
         workingDirectory: cli.parent.path,
       );
-      final output = process.stdout.transform(utf8.decoder).join();
+      if (debugSession && mounted) {
+        setState(() {
+          _debugProcess = process;
+          _toolTabs.add(_WorkspaceTool.builds);
+          _activeTool = _WorkspaceTool.builds;
+          _showPanel = false;
+        });
+      }
+      final stdout = process.stdout.transform(
+        const Utf8Decoder(allowMalformed: true),
+      );
+      final output = debugSession
+          ? stdout
+                .transform(const LineSplitter())
+                .forEach(_debugEvent)
+                .then((_) => '')
+          : stdout.join();
       String? errorMessage;
       final logs = process.stderr
           .transform(const Utf8Decoder(allowMalformed: true))
@@ -692,7 +831,10 @@ class _WorkspaceState extends State<Workspace>
               });
             }
             if (event.entry case final entry?) {
-              if (entry.message.startsWith('pome:')) {
+              if (entry.message.startsWith('LLDB:')) {
+                errorMessage = entry.message;
+              } else if (errorMessage == null &&
+                  entry.message.startsWith('pome:')) {
                 errorMessage = entry.message;
               }
               if (captureBuildOutput) _buildLog.append(entry);
@@ -701,6 +843,7 @@ class _WorkspaceState extends State<Workspace>
       final code = await process.exitCode;
       final result = await output;
       await logs;
+      if (debugSession) await process.stdin.close();
       if (!mounted) return null;
       if (code != 0) {
         _error(errorMessage ?? 'Command exited with $code.');
@@ -713,7 +856,18 @@ class _WorkspaceState extends State<Workspace>
       return null;
     } finally {
       if (mounted) {
-        await _refreshVM();
+        if (debugSession) {
+          setState(() {
+            _debugProcess = null;
+            _debugFunction = null;
+            _debugVariables = [];
+            _debugStopped = false;
+          });
+        }
+        await _refreshVM(
+          checkConnection:
+              _failed && (captureBuildOutput || args.first == 'devices'),
+        );
         if (mounted) {
           setState(() {
             _busy = false;
@@ -863,36 +1017,44 @@ class _WorkspaceState extends State<Workspace>
     }
   }
 
-  void _findDevices() {
-    _action(['devices'], 'Finding iPhone simulators…', (output) {
-      _devices = (jsonDecode(output) as List<dynamic>).map((item) {
-        final device = item as Map<String, dynamic>;
-        return (
-          id: device['udid'] as String,
-          name: device['name'] as String,
-          runtime: (device['runtime'] as String)
-              .split('.')
-              .last
-              .replaceFirst('iOS-', 'iOS ')
-              .replaceAll('-', '.'),
-          state: device['state'] as String,
-        );
-      }).toList();
-      if (!_devices.any((device) => device.id == _device)) {
-        final booted = _devices.where((device) => device.state == 'Booted');
-        _device = booted.length == 1
-            ? booted.single.id
-            : _devices.length == 1
-            ? _devices.single.id
-            : null;
-      }
-      return _devices.isEmpty
-          ? 'Add an iPhone simulator in Xcode.'
-          : 'Choose an iPhone simulator.';
-    });
+  Future<void> _findDevices() async {
+    if (!_controlsAvailable) return;
+    setState(() => _refreshingDevices = true);
+    try {
+      await _action(['devices'], 'Finding iPhone simulators…', (output) {
+        _devices = (jsonDecode(output) as List<dynamic>).map((item) {
+          final device = item as Map<String, dynamic>;
+          return (
+            id: device['udid'] as String,
+            name: device['name'] as String,
+            runtime: (device['runtime'] as String)
+                .split('.')
+                .last
+                .replaceFirst('iOS-', 'iOS ')
+                .replaceAll('-', '.'),
+            state: device['state'] as String,
+          );
+        }).toList();
+        if (!_devices.any((device) => device.id == _device)) {
+          final booted = _devices.where((device) => device.state == 'Booted');
+          _device = booted.length == 1
+              ? booted.single.id
+              : _devices.length == 1
+              ? _devices.single.id
+              : null;
+        }
+        return _devices.isEmpty
+            ? 'Add an iPhone simulator in Xcode.'
+            : 'Choose an iPhone simulator.';
+      });
+    } finally {
+      if (mounted) setState(() => _refreshingDevices = false);
+    }
   }
 
-  Future<void> _runProject({required bool launch}) async {
+  bool get _startingBuild => _activeBuild != null;
+
+  Future<void> _runProject({required bool launch, bool debug = false}) async {
     if (_busy ||
         _startingBuild ||
         _openingProject ||
@@ -924,20 +1086,25 @@ class _WorkspaceState extends State<Workspace>
     }
     final scheme = _scheme.text.trim();
     if (!flutter && scheme.isEmpty) {
-      _error('Choose a scheme on the toolbar.');
+      _error('Choose a scheme in Run target.');
       return;
     }
     setState(() {
-      _startingBuild = true;
+      _activeBuild = launch ? _BuildMode.run : _BuildMode.build;
       _packingSource = true;
+      _status = 'Preparing project…';
     });
     try {
       await _editor.saveAll();
       if (!mounted) return;
       _buildStartedAt = DateTime.now();
-      await _action(
+      final exitCode = await _action(
         [
-          launch ? 'run' : 'build',
+          debug
+              ? 'debug'
+              : launch
+              ? 'run'
+              : 'build',
           '--source',
           source,
           if (flutter) ...[
@@ -951,24 +1118,37 @@ class _WorkspaceState extends State<Workspace>
             scheme,
           ],
           if (_device != null) ...['--device', _device!],
+          if (debug)
+            for (final point in _editor.breakpointArguments) ...[
+              '--breakpoint',
+              point,
+            ],
         ],
         'Preparing project…',
         (output) {
+          if (debug) return 'Debug session ended.';
           if (!launch) return 'iOS build succeeded.';
           final result = jsonDecode(output) as Map<String, dynamic>;
           final device = result['device'] as Map<String, dynamic>;
+          _runningBundle = result['bundleId'] as String?;
           _lastRunDevice = device['udid'] as String?;
           _lastRunDeviceName = device['name'] as String?;
           return 'Opened ${result['bundleId']} on ${device['name']}.';
         },
         captureBuildOutput: true,
+        debugSession: debug,
       );
+      if (!mounted) return;
+      setState(() {
+        _lastBuildSucceeded = exitCode == 0;
+        _lastBuildDetail = _status;
+      });
     } catch (error) {
       _error('$error');
     } finally {
       if (mounted) {
         setState(() {
-          _startingBuild = false;
+          _activeBuild = null;
           _packingSource = false;
         });
       }
@@ -981,7 +1161,12 @@ class _WorkspaceState extends State<Workspace>
     messenger.showSnackBar(SnackBar(content: Text(context.message(message))));
   }
 
-  Future<void> _openFile(String path, {int? line, int? column}) async {
+  Future<void> _openFile(
+    String path, {
+    int? line,
+    int? column,
+    bool fromBuild = true,
+  }) async {
     final root = _projectRoot;
     if (root == null || _openingProject) return;
     try {
@@ -990,14 +1175,18 @@ class _WorkspaceState extends State<Workspace>
         path,
         line: line,
         column: column,
-        snapshotStartedAt: line == null ? null : _buildStartedAt,
+        snapshotStartedAt: line == null || !fromBuild ? null : _buildStartedAt,
       );
-      if (mounted &&
-          root == _projectRoot &&
-          result == ProjectOpenResult.stale) {
-        _notice(
-          'This file changed after the build. Build again for current locations.',
-        );
+      if (!mounted || root != _projectRoot) return;
+      switch (result) {
+        case ProjectOpenResult.opened:
+          _showEditor();
+        case ProjectOpenResult.stale:
+          _notice(
+            'This file changed after the build. Build again for current locations.',
+          );
+        case ProjectOpenResult.superseded:
+          break;
       }
     } catch (error) {
       if (mounted && root == _projectRoot) _notice('$error');
@@ -1031,14 +1220,6 @@ class _WorkspaceState extends State<Workspace>
       if (mounted) _error('Could not open Simulator window: ${error.message}');
     }
   }
-
-  Widget _sectionHeading(IconData icon, String title) => Row(
-    children: [
-      IconTile(icon),
-      const SizedBox(width: 10),
-      Expanded(child: Text(context.tr(title), style: sectionTitle)),
-    ],
-  );
 
   Widget _kindField(bool flutter, void Function(bool)? onChanged) {
     final colors = GlassPalette.of(context);
@@ -1177,202 +1358,1414 @@ class _WorkspaceState extends State<Workspace>
     await _refreshSchemes();
   }
 
-  Widget _toolbar(String root) {
-    final available =
-        !_busy &&
-        !_openingProject &&
-        !_closingProject &&
-        !_startingBuild &&
-        !_openingConsole;
-    final canChooseScheme = available && !_loadingSchemes;
-    return GlassPanel(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        child: Wrap(
-          spacing: 7,
-          runSpacing: 3,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Tooltip(
-              message: context.tr('Open project launcher'),
-              child: OutlinedButton.icon(
-                onPressed: available ? _returnToLauncher : null,
-                icon: const Icon(Icons.folder_open_outlined, size: 18),
-                label: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 160),
-                  child: Text(_baseName(root), overflow: TextOverflow.ellipsis),
-                ),
-              ),
-            ),
-            IconButton(
-              tooltip: context.tr('Project settings'),
-              onPressed: available ? _configureProject : null,
-              icon: const Icon(Icons.tune_rounded, size: 19),
-            ),
-            IconButton(
-              tooltip: context.tr(
-                _showFiles ? 'Hide project sidebar' : 'Show project sidebar',
-              ),
-              onPressed: () => setState(() => _showFiles = !_showFiles),
-              icon: const Icon(Icons.view_sidebar_outlined, size: 19),
-            ),
-            SizedBox(width: 200, child: _deviceField()),
-            IconButton(
-              tooltip: context.tr('Refresh devices'),
-              onPressed: available ? _findDevices : null,
-              icon: const Icon(Icons.refresh_rounded, size: 19),
-            ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
+  Future<void> _stopApp() async {
+    if (_debugProcess != null) {
+      _debugCommand('stop');
+      return;
+    }
+    final device = _lastRunDevice, bundle = _runningBundle;
+    if (_busy || device == null || bundle == null) return;
+    await _action(['terminate', device, bundle], 'Stopping app…', (_) {
+      _runningBundle = null;
+      return 'App stopped.';
+    });
+  }
+
+  void _debugEvent(String line) {
+    if (!mounted || line.isEmpty) return;
+    final event = jsonDecode(line) as Map<String, dynamic>;
+    switch (event['event']) {
+      case 'output':
+        _buildLog.append(BuildLogEntry(event['text'] as String));
+      case 'running':
+        setState(() {
+          _status = 'Running in debugger';
+          _debugStopped = false;
+          _debugVariables = [];
+        });
+      case 'stopped':
+        setState(() {
+          _status = 'Paused in debugger';
+          _debugStopped = true;
+          _debugFunction = event['function'] as String?;
+          _debugVariables = event['variables'] as List<dynamic>;
+        });
+        if (event['path'] case final String path) {
+          unawaited(_openFile(path, line: event['line'] as int));
+        }
+    }
+  }
+
+  void _debugCommand(String command) {
+    _debugProcess?.stdin.writeln(command);
+  }
+
+  void _runFromToolbar() {
+    _runProject(
+      launch: true,
+      debug: !_flutter && _editor.breakpointArguments.isNotEmpty,
+    );
+  }
+
+  Future<void> _openProjectInXcode() async {
+    final root = _projectRoot;
+    final target = _target.text.trim();
+    if (root == null || !_isXcodeContainer(target) || _busy) return;
+    try {
+      await _editor.saveAll();
+      if (!mounted || _projectRoot != root) return;
+      await _action(
+        ['xcode', '--source', root, _xcodeTargetFlag(target), target],
+        'Opening Xcode…',
+        (output) =>
+            '${context.tr('Project copy opened in Xcode')} · ${output.trim()}',
+      );
+    } catch (error) {
+      if (mounted) _notice('$error');
+    }
+  }
+
+  Future<void> _library() async {
+    const snippets = {
+      'Text': 'Text("Hello, world!")',
+      'Button': 'Button("Continue") {\n    \n}',
+      'Image': 'Image(systemName: "star")',
+      'TextField': 'TextField("Name", text: \$name)',
+      'VStack': 'VStack {\n    Text("Hello")\n}',
+      'HStack':
+          'HStack {\n    Image(systemName: "star")\n    Text("Favorite")\n}',
+      'List': 'List {\n    Text("Item")\n}',
+      'Spacer': 'Spacer()',
+      'Divider': 'Divider()',
+      'NavigationStack': 'NavigationStack {\n    Text("Home")\n}',
+    };
+    var query = '';
+    final story = _editor.storyboard != null;
+    final objects = story ? storyboardObjects : snippets;
+    final insert =
+        (story || _editor.selectedPath?.endsWith('.swift') == true) &&
+        !_packingSource;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: Text(context.tr('Object Library')),
+          content: SizedBox(
+            width: 360,
+            height: 320,
+            child: Column(
               children: [
-                SizedBox(
-                  width: 174,
-                  child: SchemePicker(
-                    schemes: _schemes,
-                    selected: _flutter || _scheme.text.isNotEmpty
-                        ? _scheme.text
-                        : null,
-                    flutter: _flutter,
-                    loading: _loadingSchemes,
-                    onChanged: canChooseScheme
-                        ? (value) => setState(() {
-                            _scheme.text = value;
-                            _manualScheme =
-                                !_flutter && !_schemes.contains(value);
-                          })
-                        : null,
+                TextField(
+                  autofocus: true,
+                  onChanged: (s) => update(() => query = s.toLowerCase()),
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: context.tr(
+                      story ? 'Find a control' : 'Find a SwiftUI view',
+                    ),
                   ),
                 ),
-                IconButton(
-                  tooltip: context.tr('Refresh schemes'),
-                  onPressed: canChooseScheme
-                      ? () => _refreshSchemes(refresh: true)
-                      : null,
-                  icon: const Icon(Icons.refresh_rounded, size: 19),
+                if (!insert)
+                  Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Text(
+                      context.tr('Open a Swift file to insert a view.'),
+                    ),
+                  ),
+                Expanded(
+                  child: ListView(
+                    children: [
+                      for (final item in objects.entries.where(
+                        (e) => e.key.toLowerCase().contains(query),
+                      ))
+                        ListTile(
+                          dense: true,
+                          title: Text(item.key),
+                          subtitle: story
+                              ? null
+                              : Text(item.value.split('\n').first),
+                          enabled: insert,
+                          onTap: () => Navigator.pop(dialog, item.value),
+                        ),
+                    ],
+                  ),
                 ),
               ],
             ),
-            OutlinedButton.icon(
-              onPressed: canChooseScheme
-                  ? () => _runProject(launch: false)
-                  : null,
-              icon: const Icon(Icons.build_outlined, size: 16),
-              label: Text(context.tr('Build iOS')),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(context.tr('Close')),
             ),
-            FilledButton.icon(
-              onPressed: canChooseScheme
-                  ? () => _runProject(launch: true)
-                  : null,
-              icon: const Icon(Icons.play_arrow_rounded, size: 19),
-              label: Text(context.tr('Run on iPhone')),
+          ],
+        ),
+      ),
+    );
+    if (mounted && choice != null) {
+      if (story) {
+        _editor.addStoryObject(choice);
+      } else {
+        _editor.insertSnippet(choice);
+      }
+    }
+  }
+
+  Widget _activityIcon(
+    IconData icon, {
+    required double size,
+    required bool active,
+    Color? color,
+  }) {
+    if (!active || MediaQuery.disableAnimationsOf(context)) {
+      return Icon(active ? Icons.sync_rounded : icon, size: size, color: color);
+    }
+    return SizedBox.square(
+      dimension: size,
+      child: Padding(
+        padding: const EdgeInsets.all(2),
+        child: CircularProgressIndicator(
+          strokeWidth: 1.7,
+          strokeCap: StrokeCap.round,
+          color: color ?? GlassPalette.of(context).muted,
+        ),
+      ),
+    );
+  }
+
+  Widget _icon(
+    String label,
+    IconData icon,
+    VoidCallback? action, {
+    bool selected = false,
+    bool active = false,
+  }) => IconButton(
+    tooltip: context.tr(label),
+    onPressed: action,
+    style: IconButton.styleFrom(
+      fixedSize: const Size.square(30),
+      minimumSize: const Size.square(28),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      foregroundColor: selected ? GlassPalette.of(context).accent : null,
+    ),
+    icon: _activityIcon(icon, size: 17, active: active),
+  );
+
+  Future<void> _saveAll() async {
+    if (_packingSource) return;
+    try {
+      await _editor.saveAll();
+    } catch (error) {
+      if (mounted) _notice('$error');
+    }
+  }
+
+  void _toggleMenus({bool openFirst = false}) {
+    final show = !_showMenus;
+    if (show) _focusBeforeMenu = FocusManager.instance.primaryFocus;
+    setState(() => _showMenus = show);
+    if (show) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_showMenus) return;
+        _firstMenuFocus.requestFocus();
+        if (openFirst) _fileMenuController.open();
+      });
+    } else {
+      final previous = _focusBeforeMenu;
+      _focusBeforeMenu = null;
+      if (previous?.context != null && previous!.canRequestFocus) {
+        previous.requestFocus();
+      } else {
+        _menuToggleFocus.requestFocus();
+      }
+    }
+  }
+
+  void _dismissMenus() {
+    if (_menuBarController.isOpen) {
+      _menuBarController.close();
+    } else {
+      _toggleMenus();
+    }
+  }
+
+  bool get _controlsAvailable =>
+      !_busy &&
+      !_stoppingVM &&
+      !_openingProject &&
+      !_closingProject &&
+      !_startingBuild &&
+      !_openingConsole;
+
+  bool get _canBuild => _controlsAvailable && !_loadingSchemes;
+
+  VoidCallback? get _stopAction =>
+      _debugProcess != null || (_controlsAvailable && _runningBundle != null)
+      ? _stopApp
+      : null;
+
+  VoidCallback? get _macConsoleAction =>
+      !_openingConsole &&
+          !_stoppingVM &&
+          (!_busy || _waitingForLogin || _vmState == 'running')
+      ? _openMacOSConsole
+      : null;
+
+  void _openTool(_WorkspaceTool tool) {
+    if (_activeTool == tool) return;
+    setState(() {
+      _toolTabs.add(tool);
+      _activeTool = tool;
+      _showPanel = false;
+    });
+  }
+
+  void _showEditor({bool focus = false}) {
+    if (_activeTool == null) return;
+    setState(() => _activeTool = null);
+    if (focus) _editor.focusSelected();
+  }
+
+  void _closeTool(_WorkspaceTool tool) {
+    final wasActive = _activeTool == tool;
+    setState(() {
+      _toolTabs.remove(tool);
+      if (wasActive) _activeTool = null;
+    });
+    if (wasActive) _editor.focusSelected();
+  }
+
+  void _toggleOutput() {
+    if (_showPanel) {
+      _hidePanel();
+      return;
+    }
+    _openPanel(_panelTab ?? WorkspacePanelTab.output);
+  }
+
+  void _openPanel(WorkspacePanelTab tab) {
+    setState(() {
+      if (_activeTool == _WorkspaceTool.builds) _activeTool = null;
+      _panelTab = tab;
+      _showPanel = true;
+    });
+  }
+
+  void _hidePanel() {
+    setState(() => _showPanel = false);
+    if (_activeTool == null) _editor.focusSelected();
+  }
+
+  void _showSidebarTab(int index) {
+    setState(() {
+      _showFiles = true;
+      _sidebarIndex = index;
+    });
+    if (index == 0) _showEditor(focus: true);
+    if (index == 1) _searchFocus.requestFocus();
+  }
+
+  Widget _workspaceMenus() {
+    final colors = GlassPalette.of(context);
+    final topStyle = TextButton.styleFrom(
+      foregroundColor: colors.ink,
+      minimumSize: const Size(0, 32),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+    );
+    const shortcuts = {
+      'Settings': SingleActivator(LogicalKeyboardKey.comma, control: true),
+      'Save all files': SingleActivator(
+        LogicalKeyboardKey.keyS,
+        control: true,
+        shift: true,
+      ),
+      'Find in project': SingleActivator(
+        LogicalKeyboardKey.keyF,
+        control: true,
+        shift: true,
+      ),
+      'Object Library': SingleActivator(
+        LogicalKeyboardKey.keyL,
+        control: true,
+        shift: true,
+      ),
+      'Build iOS': SingleActivator(LogicalKeyboardKey.keyB, control: true),
+      'Run on iPhone': SingleActivator(LogicalKeyboardKey.keyR, control: true),
+      'Stop app': SingleActivator(LogicalKeyboardKey.period, control: true),
+    };
+    final menus = <String, List<(String, IconData, VoidCallback?)>>{
+      'File': [
+        (
+          'Open project launcher',
+          Icons.folder_open_outlined,
+          _controlsAvailable ? _returnToLauncher : null,
+        ),
+        (
+          'Save all files',
+          Icons.save_outlined,
+          _packingSource ? null : _saveAll,
+        ),
+        (
+          'Project settings',
+          Icons.tune_rounded,
+          _controlsAvailable ? _configureProject : null,
+        ),
+        (
+          'Settings',
+          Icons.settings_outlined,
+          () => DesktopWindow.showSettings(context),
+        ),
+      ],
+      'Edit': [
+        ('Find in project', Icons.search, () => _showSidebarTab(1)),
+        ('Object Library', Icons.add, _library),
+      ],
+      'View': [
+        (
+          _showFiles ? 'Hide project sidebar' : 'Show project sidebar',
+          Icons.view_sidebar_outlined,
+          () => setState(() => _showFiles = !_showFiles),
+        ),
+        (
+          'Issues',
+          Icons.warning_amber_rounded,
+          () => _openPanel(WorkspacePanelTab.warnings),
+        ),
+        (
+          'Dependencies',
+          Icons.inventory_2_outlined,
+          () => _openPanel(WorkspacePanelTab.dependencies),
+        ),
+        (
+          'Canvas',
+          Icons.phone_iphone_outlined,
+          () => setState(() => _showCanvas = !_showCanvas),
+        ),
+        (
+          'Build output',
+          Icons.splitscreen_outlined,
+          () => _openPanel(WorkspacePanelTab.output),
+        ),
+        (
+          'File Inspector',
+          Icons.view_sidebar_rounded,
+          () => setState(() => _showInspector = !_showInspector),
+        ),
+      ],
+      'Build': [
+        (
+          'Build iOS',
+          Icons.build_outlined,
+          _canBuild ? () => _runProject(launch: false) : null,
+        ),
+        (
+          'Refresh schemes',
+          Icons.refresh_rounded,
+          _canBuild ? () => _refreshSchemes(refresh: true) : null,
+        ),
+      ],
+      'Run': [
+        (
+          'Run on iPhone',
+          Icons.play_arrow_rounded,
+          _canBuild ? _runFromToolbar : null,
+        ),
+        ('Stop app', Icons.stop_rounded, _stopAction),
+        (
+          'Debug with LLDB',
+          Icons.bug_report_outlined,
+          _canBuild && !_flutter
+              ? () => _runProject(launch: true, debug: true)
+              : null,
+        ),
+        (
+          'Open Simulator Window',
+          Icons.phone_iphone_outlined,
+          _stoppingVM ? null : _openSimulatorWindow,
+        ),
+        (
+          'Refresh devices',
+          Icons.refresh_rounded,
+          _controlsAvailable ? _findDevices : null,
+        ),
+      ],
+      'Tools': [
+        (
+          'Check connection',
+          Icons.link_rounded,
+          _controlsAvailable && !_checkingGuest
+              ? () => _refreshVM(checkConnection: true)
+              : null,
+        ),
+        ('Open macOS Console', Icons.monitor_outlined, _macConsoleAction),
+        (
+          'Open Xcode',
+          Icons.open_in_new_rounded,
+          _controlsAvailable
+              ? () =>
+                    _action(['xcode'], 'Opening Xcode…', (_) => 'Xcode opened.')
+              : null,
+        ),
+        if (!_flutter && _isXcodeContainer(_target.text.trim()))
+          (
+            'Open project copy in Xcode',
+            Icons.folder_open_outlined,
+            _controlsAvailable ? _openProjectInXcode : null,
+          ),
+        (
+          'Shut down macOS',
+          Icons.power_settings_new,
+          _controlsAvailable && !_stoppingVM && _vmState == 'running'
+              ? _stopVM
+              : null,
+        ),
+      ],
+    };
+    return MenuTheme(
+      data: MenuThemeData(
+        style: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(colors.toolbar),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(6),
+              side: BorderSide(color: colors.hairline),
             ),
-            IconButton(
-              tooltip: context.tr('Open Simulator Window'),
-              onPressed: _stoppingVM ? null : _openSimulatorWindow,
-              icon: const Icon(Icons.phone_iphone_rounded, size: 19),
+          ),
+        ),
+      ),
+      child: MenuBar(
+        controller: _menuBarController,
+        style: const MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(Colors.transparent),
+          padding: WidgetStatePropertyAll(EdgeInsets.zero),
+          elevation: WidgetStatePropertyAll(0),
+        ),
+        children: [
+          for (final menu in menus.entries)
+            SubmenuButton(
+              controller: menu.key == 'File' ? _fileMenuController : null,
+              focusNode: menu.key == 'File' ? _firstMenuFocus : null,
+              style: topStyle,
+              menuChildren: [
+                for (final (label, icon, action) in menu.value)
+                  MenuItemButton(
+                    onPressed: action,
+                    shortcut: shortcuts[label],
+                    leadingIcon: Icon(icon, size: 16),
+                    child: Text(context.tr(label)),
+                  ),
+              ],
+              child: Text(context.tr(menu.key)),
             ),
-            IconButton(
-              tooltip: context.tr('Open Xcode'),
-              onPressed: !available
-                  ? null
-                  : () => _action(
-                      ['xcode'],
-                      'Opening Xcode…',
-                      (_) => 'Xcode opened.',
+        ],
+      ),
+    );
+  }
+
+  Widget _dragRegion() => GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onDoubleTap: () => windowChannel.invokeMethod<void>('toggleMaximize'),
+    onPanStart: (details) {
+      if (details.kind == PointerDeviceKind.mouse) {
+        windowChannel.invokeMethod<void>('dragWorkspace');
+      }
+    },
+  );
+
+  Widget _menuButton() => IconButton(
+    tooltip: context.tr('Workspace actions'),
+    focusNode: _menuToggleFocus,
+    isSelected: _showMenus,
+    style: IconButton.styleFrom(
+      minimumSize: const Size.square(28),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    icon: const Icon(Icons.more_horiz_rounded, size: 18),
+    onPressed: _toggleMenus,
+  );
+
+  Widget _workspaceTitle(double leadingWidth) => SizedBox(
+    height: 42,
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          width: leadingWidth,
+          child: Row(
+            children: [
+              WorkspaceWindowControls(
+                maximized: widget.maximized,
+                maximizeHovered: widget.maximizeHovered,
+              ),
+              if (!_showFiles) _menuButton(),
+              Expanded(child: _dragRegion()),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ProjectEditorTabs(
+            controller: _editor,
+            dragRegion: _dragRegion(),
+            filesActive: _activeTool == null,
+            onSelectFile: _showEditor,
+            tools: [
+              for (final tool in _toolTabs)
+                EditorTitleTab(
+                  key: ValueKey(tool),
+                  title: context.tr(tool.label),
+                  icon: tool.icon,
+                  selected: _activeTool == tool,
+                  onSelect: () => _openTool(tool),
+                  closeLabel: context.tr(
+                    tool == _WorkspaceTool.builds
+                        ? 'Close Builds'
+                        : 'Close Devices',
+                  ),
+                  onClose: () => _closeTool(tool),
+                ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _executionStatus(
+    IconData icon,
+    String label,
+    Color color, {
+    bool active = false,
+  }) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      _activityIcon(icon, size: 16, color: color, active: active),
+      const SizedBox(width: 6),
+      Flexible(
+        child: Text(
+          context.tr(label),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: color,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    ],
+  );
+
+  Widget _connectionStatus() {
+    final colors = GlassPalette.of(context);
+    final (icon, label, color) = switch ((
+      _stoppingVM,
+      _vmState,
+      _guestConnected,
+      _waitingForLogin,
+    )) {
+      (true, _, _, _) => (
+        Icons.sync_rounded,
+        'macOS disconnecting…',
+        colors.muted,
+      ),
+      (_, _, _, true) => (
+        Icons.login_rounded,
+        'macOS sign-in required',
+        colors.muted,
+      ),
+      (_, 'running', _, _) when _checkingGuest => (
+        Icons.sync_rounded,
+        'Checking macOS…',
+        colors.muted,
+      ),
+      (_, 'running', true, _) => (
+        Icons.link_rounded,
+        'macOS connected',
+        colors.success,
+      ),
+      (_, 'running', false, _) => (
+        Icons.link_off_rounded,
+        'macOS disconnected',
+        colors.muted,
+      ),
+      (_, 'running', null, _) => (
+        Icons.help_outline_rounded,
+        'macOS running · SSH unverified',
+        colors.muted,
+      ),
+      (_, 'stopped', _, _) => (
+        Icons.power_off_outlined,
+        'macOS stopped',
+        colors.muted,
+      ),
+      _ => (
+        Icons.help_outline_rounded,
+        'macOS status unavailable',
+        colors.muted,
+      ),
+    };
+    final text = context.tr(label);
+    return Tooltip(
+      message: _stoppingVM
+          ? '$_vm · $text\n${context.message(_status)}'
+          : '$_vm · $text',
+      child: Semantics(
+        liveRegion: true,
+        child: _executionStatus(
+          icon,
+          label,
+          color,
+          active: icon == Icons.sync_rounded,
+        ),
+      ),
+    );
+  }
+
+  String _schemeLabel(String value) =>
+      value.isNotEmpty ? value : context.tr('Flutter default');
+
+  String get _currentSchemeLabel => !_flutter && _scheme.text.isEmpty
+      ? context.tr(_loadingSchemes ? 'Loading schemes…' : 'Choose a scheme')
+      : _schemeLabel(_scheme.text);
+
+  String get _currentSimulatorLabel =>
+      _devices
+          .where((device) => device.id == _device)
+          .map((device) => device.name)
+          .firstOrNull ??
+      context.tr('Automatic');
+
+  Widget _targetSummaryButton() {
+    final colors = GlassPalette.of(context);
+    final summary = '$_currentSchemeLabel · $_currentSimulatorLabel';
+    return Tooltip(
+      message: '${context.tr('Run target')} · $summary',
+      child: TextButton.icon(
+        onPressed: () => _openTool(_WorkspaceTool.devices),
+        style: TextButton.styleFrom(
+          foregroundColor: colors.muted,
+          minimumSize: const Size(0, 26),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        icon: Icon(_WorkspaceTool.devices.icon, size: 15),
+        label: Text(
+          summary,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 11),
+        ),
+      ),
+    );
+  }
+
+  Widget _runButtons() => Wrap(
+    spacing: 6,
+    runSpacing: 6,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      Tooltip(
+        message: context.tr('Run on iPhone'),
+        child: FilledButton.icon(
+          icon: _activityIcon(
+            Icons.play_arrow_rounded,
+            size: 17,
+            active: _activeBuild == _BuildMode.run,
+          ),
+          label: Text(context.tr('Run')),
+          onPressed: _canBuild ? _runFromToolbar : null,
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 34),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ),
+      ),
+      Tooltip(
+        message: context.tr('Build iOS'),
+        child: OutlinedButton.icon(
+          onPressed: _canBuild ? () => _runProject(launch: false) : null,
+          icon: _activityIcon(
+            Icons.hardware_outlined,
+            size: 16,
+            active: _activeBuild == _BuildMode.build,
+          ),
+          label: Text(context.tr('Build')),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, 34),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ),
+      ),
+      if (_stopAction != null)
+        _icon('Stop app', Icons.stop_rounded, _stopAction),
+      _icon(
+        'Open Simulator Window',
+        Icons.open_in_new_rounded,
+        _stoppingVM ? null : _openSimulatorWindow,
+      ),
+    ],
+  );
+
+  Widget _targetOption(String label, bool selected, VoidCallback? action) {
+    final colors = GlassPalette.of(context);
+    return Semantics(
+      checked: selected,
+      inMutuallyExclusiveGroup: true,
+      child: ListTile(
+        enabled: action != null,
+        selected: selected,
+        selectedColor: colors.ink,
+        selectedTileColor: colors.well,
+        minTileHeight: 35,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 9),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+        title: Text(label, style: const TextStyle(fontSize: 14)),
+        trailing: SizedBox.square(
+          dimension: 18,
+          child: selected
+              ? Icon(Icons.check_rounded, size: 17, color: colors.ink)
+              : null,
+        ),
+        onTap: action,
+      ),
+    );
+  }
+
+  Widget _runTargetPage() {
+    final colors = GlassPalette.of(context);
+    final schemes = <String>{
+      if (_flutter) '',
+      ..._schemes.where((name) => name.isNotEmpty),
+      if (_scheme.text.isNotEmpty) _scheme.text,
+    };
+    Widget section(String title, Widget refresh, List<Widget> options) =>
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text(context.tr(title), style: sectionTitle)),
+                refresh,
+              ],
+            ),
+            const SizedBox(height: 6),
+            Material(
+              color: colors.field,
+              borderRadius: BorderRadius.circular(7),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Column(children: options),
+              ),
+            ),
+          ],
+        );
+    final schemeOptions = section(
+      'Scheme',
+      _icon(
+        'Refresh schemes',
+        Icons.refresh_rounded,
+        _canBuild ? () => _refreshSchemes(refresh: true) : null,
+        active: _loadingSchemes,
+      ),
+      [
+        if (schemes.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(
+              context.tr(
+                _loadingSchemes ? 'Loading schemes…' : 'No schemes found',
+              ),
+              style: TextStyle(color: colors.muted, fontSize: 13),
+            ),
+          ),
+        for (final name in schemes)
+          _targetOption(
+            _schemeLabel(name),
+            name == _scheme.text,
+            _canBuild
+                ? () => setState(() {
+                    _scheme.text = name;
+                    _manualScheme = !_flutter && !_schemes.contains(name);
+                  })
+                : null,
+          ),
+      ],
+    );
+    final simulatorOptions = section(
+      'Simulator',
+      _icon(
+        'Refresh devices',
+        Icons.refresh_rounded,
+        _controlsAvailable ? _findDevices : null,
+        active: _refreshingDevices,
+      ),
+      [
+        _targetOption(
+          context.tr('Automatic'),
+          _device == null,
+          _controlsAvailable ? () => setState(() => _device = null) : null,
+        ),
+        for (final device in _devices)
+          _targetOption(
+            _deviceLabel(device),
+            _device == device.id,
+            _controlsAvailable
+                ? () => setState(() => _device = device.id)
+                : null,
+          ),
+      ],
+    );
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 750),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  Text(
+                    context.tr('Run target'),
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w600,
                     ),
-              icon: const Icon(Icons.code_rounded, size: 19),
+                  ),
+                  _runButtons(),
+                ],
+              ),
+              const SizedBox(height: 16),
+              LayoutBuilder(
+                builder: (context, bounds) => bounds.maxWidth < 520
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          schemeOptions,
+                          const SizedBox(height: 14),
+                          simulatorOptions,
+                        ],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: schemeOptions),
+                          const SizedBox(width: 18),
+                          Expanded(child: simulatorOptions),
+                        ],
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _deviceLabel(Device device) {
+    final label = '${device.name} · ${device.runtime}';
+    final duplicate = _devices.any(
+      (other) =>
+          other.id != device.id &&
+          other.name == device.name &&
+          other.runtime == device.runtime,
+    );
+    return duplicate ? '$label · ${device.id.split('-').first}' : label;
+  }
+
+  Widget _buildStatus() {
+    final colors = GlassPalette.of(context);
+    final (icon, label, color) = switch ((_activeBuild, _lastBuildSucceeded)) {
+      (_BuildMode.run, _) => (
+        Icons.sync_rounded,
+        'Run in progress',
+        colors.muted,
+      ),
+      (_BuildMode.build, _) => (
+        Icons.sync_rounded,
+        'Build in progress',
+        colors.muted,
+      ),
+      (_, true) => (
+        Icons.check_circle_outline_rounded,
+        'Last build succeeded',
+        colors.success,
+      ),
+      (_, false) => (
+        Icons.error_outline_rounded,
+        'Last build failed',
+        Theme.of(context).colorScheme.error,
+      ),
+      _ => (Icons.history_rounded, 'No build yet', colors.muted),
+    };
+    return Tooltip(
+      message: _startingBuild || _lastBuildDetail == null
+          ? context.message(_status)
+          : context.message(_lastBuildDetail!),
+      child: Semantics(
+        liveRegion: true,
+        child: _executionStatus(icon, label, color, active: _startingBuild),
+      ),
+    );
+  }
+
+  Widget _workspaceStatusBar() {
+    final colors = GlassPalette.of(context);
+    final showingBuild = _activeTool == _WorkspaceTool.builds;
+    final error =
+        _lastBuildSucceeded == false && !_startingBuild && !showingBuild
+        ? _buildLog.primaryError
+        : null;
+    final file = error?.relativeFile?.split('/').last;
+    final line = error?.line;
+    final operationFailed = _failed && _status != _lastBuildDetail;
+    final operation =
+        !_stoppingVM && !_startingBuild && (_busy || operationFailed)
+        ? context.message(_status)
+        : null;
+    final errorLink = file != null && line != null
+        ? Tooltip(
+            message: context.tr('Jump to first build error'),
+            child: TextButton(
+              onPressed: () => _openLocation(error!),
+              style: TextButton.styleFrom(
+                foregroundColor: colors.ink,
+                minimumSize: const Size(0, 26),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: Text(
+                '$file:$line',
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+                style: const TextStyle(
+                  decoration: TextDecoration.underline,
+                  fontSize: 12,
+                ),
+              ),
             ),
+          )
+        : null;
+    final log = _icon(
+      _showPanel ? 'Hide bottom panel' : 'Show bottom panel',
+      _showPanel ? Icons.splitscreen_rounded : Icons.splitscreen_outlined,
+      _toggleOutput,
+      selected: _showPanel,
+    );
+    return Material(
+      key: const ValueKey('workspace-status-bar'),
+      color: colors.toolbar,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: LayoutBuilder(
+              builder: (context, bounds) {
+                final compact = bounds.maxWidth < 665;
+                final build = Row(
+                  children: [
+                    Flexible(flex: 3, child: _buildStatus()),
+                    if (errorLink != null) ...[
+                      const SizedBox(width: 4),
+                      if (bounds.maxWidth < 380)
+                        _icon(
+                          'Jump to first build error',
+                          Icons.open_in_new_rounded,
+                          () => _openLocation(error!),
+                        )
+                      else
+                        Flexible(flex: 4, child: errorLink),
+                    ],
+                    if (operation != null) ...[
+                      const SizedBox(width: 8),
+                      Flexible(
+                        flex: 5,
+                        child: Tooltip(
+                          message: operation,
+                          excludeFromSemantics: true,
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              operation,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: operationFailed
+                                    ? Theme.of(context).colorScheme.error
+                                    : colors.muted,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (compact)
+                      SizedBox(
+                        height: 28,
+                        child: Row(
+                          children: [
+                            Expanded(child: _connectionStatus()),
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: _targetSummaryButton(),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    SizedBox(
+                      height: 29,
+                      child: Row(
+                        children: [
+                          if (!compact) ...[
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 184),
+                              child: _connectionStatus(),
+                            ),
+                            VerticalDivider(
+                              width: 17,
+                              indent: 7,
+                              endIndent: 7,
+                              color: colors.hairline,
+                            ),
+                          ],
+                          Expanded(child: build),
+                          if (!compact)
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: _targetSummaryButton(),
+                              ),
+                            ),
+                          log,
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget? _buildErrorSummary() {
+    if (_lastBuildSucceeded != false || _startingBuild) return null;
+    final error = _buildLog.primaryError;
+    if (error == null) return null;
+    final source = error.relativeFile;
+    final line = error.line;
+    final message = error.message.replaceFirst(
+      RegExp(r'^.*?:\d+(?::\d+)?:\s*(?:fatal )?error:\s*'),
+      '',
+    );
+    final colors = GlassPalette.of(context);
+    final count = _buildLog.errorCount;
+    final errorColor = Theme.of(context).colorScheme.error;
+    return Container(
+      color: colors.well,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline_rounded, color: errorColor, size: 16),
+          const SizedBox(width: 6),
+          Tooltip(
+            message: '$count ${context.tr(count == 1 ? 'error' : 'errors')}',
+            child: Text(
+              '$count ${context.tr(count == 1 ? 'error' : 'errors')}',
+              style: TextStyle(color: errorColor, fontSize: 12),
+            ),
+          ),
+          if (source != null && line != null) ...[
+            const SizedBox(width: 3),
+            Tooltip(
+              message: context.tr('Jump to first build error'),
+              child: TextButton(
+                onPressed: () => _openLocation(error),
+                style: TextButton.styleFrom(
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 30),
+                  padding: const EdgeInsets.symmetric(horizontal: 5),
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 132),
+                  child: Text(
+                    '${source.split('/').last}:$line',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      decoration: TextDecoration.underline,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(width: 6),
+          Expanded(
+            child: Tooltip(
+              message: message,
+              child: Text(
+                message,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: colors.ink, fontSize: 12),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _output({bool inPanel = false}) {
+    final console = BuildConsole(
+      log: _buildLog,
+      summary: inPanel ? null : _buildErrorSummary(),
+      heading: Row(
+        children: [
+          Expanded(
+            child: Text(
+              context.tr('Build output'),
+              overflow: TextOverflow.ellipsis,
+              style: sectionTitle,
+            ),
+          ),
+          _icon(
+            'Build iOS',
+            Icons.hardware_outlined,
+            _canBuild ? () => _runProject(launch: false) : null,
+            active: _activeBuild == _BuildMode.build,
+          ),
+        ],
+      ),
+      onOpenLocation: _openLocation,
+    );
+    if (inPanel || _debugProcess == null) return console;
+    return Column(
+      children: [
+        SizedBox(
+          height: 28,
+          child: Row(
+            children: [
+              _icon(
+                _debugStopped ? 'Continue' : 'Pause',
+                _debugStopped ? Icons.play_arrow : Icons.pause,
+                () => _debugCommand(_debugStopped ? 'continue' : 'pause'),
+              ),
+              for (final (name, icon, command) in [
+                ('Step over', Icons.redo, 'next'),
+                ('Step into', Icons.south, 'in'),
+                ('Step out', Icons.north, 'out'),
+              ])
+                _icon(
+                  name,
+                  icon,
+                  _debugStopped ? () => _debugCommand(command) : null,
+                ),
+              Expanded(
+                child: Text(
+                  _debugStopped ? _debugFunction ?? 'LLDB' : 'LLDB',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Row(
+            children: [
+              Expanded(
+                child: ListView(
+                  children: [
+                    for (final v in _debugVariables)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        child: SelectableText(
+                          '${v['name']}  ${v['type']}  ${v['value']}',
+                          style: const TextStyle(
+                            fontFamily: 'Consolas',
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const VerticalDivider(width: 1),
+              Expanded(child: console),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _navigationItem(
+    String label,
+    IconData icon,
+    VoidCallback? action, {
+    bool selected = false,
+    String? shortcut,
+  }) {
+    final colors = GlassPalette.of(context);
+    return Semantics(
+      key: ValueKey('workspace-nav-$label'),
+      selected: selected,
+      child: TextButton(
+        onPressed: action,
+        style: TextButton.styleFrom(
+          foregroundColor: colors.ink,
+          backgroundColor: selected ? colors.well : null,
+          minimumSize: const Size(0, 28),
+          visualDensity: VisualDensity.standard,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 17, color: colors.muted),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                context.tr(label),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14),
+              ),
+            ),
+            if (shortcut != null)
+              Text(
+                shortcut,
+                style: TextStyle(fontSize: 11, color: colors.muted),
+              ),
           ],
         ),
       ),
     );
   }
 
-  Widget _deviceField() {
-    final colors = GlassPalette.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colors.field,
-        border: Border.all(color: colors.hairline),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          value: _device,
-          borderRadius: BorderRadius.circular(10),
-          isExpanded: true,
-          isDense: true,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
-          style: Theme.of(context).textTheme.bodyMedium
-              ?.copyWith(color: colors.ink, fontSize: 13),
-          hint: Text(
-            context.tr('Automatic device selection'),
-            style: TextStyle(color: colors.muted),
-            overflow: TextOverflow.ellipsis,
-          ),
-          items: _devices
-              .map(
-                (device) => DropdownMenuItem(
-                  value: device.id,
-                  child: Text(
-                    '${device.name} · ${device.runtime} · ${device.id.substring(0, 4)}',
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              )
-              .toList(),
-          onChanged: _busy ? null : (value) => setState(() => _device = value),
-        ),
-      ),
-    );
-  }
-
-  Widget _output() {
-    final colors = GlassPalette.of(context);
-    return GlassPanel(
+  Widget _projectSidebar(String root, double width) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 5, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: BuildConsole(
-              key: _consoleKey,
-              log: _buildLog,
-              heading: _sectionHeading(Icons.terminal_rounded, 'Build output'),
-              onOpenLocation: _openLocation,
-            ),
-          ),
-          if (_busy)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
-              child: LinearProgressIndicator(minHeight: 2),
-            ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-            child: Row(
-              children: [
-                Icon(
-                  _failed ? Icons.error_outline_rounded : Icons.circle,
-                  size: _failed ? 16 : 7,
-                  color: _failed
-                      ? Theme.of(context).colorScheme.error
-                      : _busy
-                      ? colors.accent
-                      : colors.success,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Tooltip(
-                    message: context.message(_status),
-                    excludeFromSemantics: true,
-                    child: Text(
-                      context.message(_status),
-                      style: TextStyle(color: colors.muted, fontSize: 13),
-                      maxLines: 3,
+          Row(
+            children: [
+              Expanded(
+                child: Tooltip(
+                  message: context.tr('Open project launcher'),
+                  child: OutlinedButton.icon(
+                    onPressed: _controlsAvailable ? _returnToLauncher : null,
+                    icon: const Icon(Icons.folder_outlined, size: 17),
+                    style: OutlinedButton.styleFrom(
+                      alignment: Alignment.centerLeft,
+                      backgroundColor: Colors.transparent,
+                      side: BorderSide.none,
+                      padding: const EdgeInsets.symmetric(horizontal: 7),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    label: Text(
+                      _baseName(root),
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
+              ),
+              _menuButton(),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Column(
+            spacing: 4,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _navigationItem(
+                'Search',
+                Icons.search_rounded,
+                () => _showSidebarTab(1),
+                selected: _sidebarIndex == 1,
+                shortcut: width >= 176 ? 'Ctrl+K' : null,
+              ),
+              _navigationItem(
+                'Files',
+                Icons.description_outlined,
+                () => _showSidebarTab(0),
+                selected: _sidebarIndex == 0 && _activeTool == null,
+              ),
+              for (final tool in _WorkspaceTool.values)
+                _navigationItem(
+                  tool.label,
+                  tool.icon,
+                  () => _openTool(tool),
+                  selected: _activeTool == tool,
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Expanded(
+            child: IndexedStack(
+              index: _sidebarIndex,
+              children: [
+                ListenableBuilder(
+                  listenable: _editor,
+                  builder: (context, _) => ProjectTree(
+                    root: root,
+                    selected: _editor.selectedPath,
+                    onOpen: _openFile,
+                    compact: true,
+                  ),
+                ),
+                if (_sidebarIndex == 1)
+                  ProjectSearch(
+                    key: ValueKey(root),
+                    root: root,
+                    editor: _editor,
+                    focusNode: _searchFocus,
+                    onOpen: (hit) => _openFile(
+                      hit.path,
+                      line: hit.line,
+                      column: hit.column,
+                      fromBuild: false,
+                    ),
+                  )
+                else
+                  const SizedBox.shrink(),
               ],
             ),
           ),
@@ -1381,232 +2774,327 @@ class _WorkspaceState extends State<Workspace>
     );
   }
 
-  Widget _vmStatus() {
-    final colors = GlassPalette.of(context);
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 260),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-      decoration: BoxDecoration(
-        color: colors.field,
-        border: Border.all(color: colors.border),
-        borderRadius: BorderRadius.circular(30),
+  Widget _divider({
+    required bool vertical,
+    required ValueChanged<double> move,
+    bool rule = true,
+  }) {
+    final color = GlassPalette.of(context).hairline;
+    return MouseRegion(
+      cursor: vertical
+          ? SystemMouseCursors.resizeColumn
+          : SystemMouseCursors.resizeRow,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragUpdate: vertical ? (d) => move(d.delta.dx) : null,
+        onVerticalDragUpdate: vertical ? null : (d) => move(d.delta.dy),
+        child: SizedBox(
+          width: vertical ? 5 : null,
+          height: vertical ? null : 5,
+          child: rule
+              ? Center(
+                  child: ColoredBox(
+                    color: color,
+                    child: SizedBox(
+                      width: vertical ? 1 : double.infinity,
+                      height: vertical ? double.infinity : 1,
+                    ),
+                  ),
+                )
+              : null,
+        ),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.dns_outlined, size: 16, color: colors.muted),
-          const SizedBox(width: 7),
-          Flexible(
-            child: Text(
-              _vm,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: colors.muted,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
+    );
+  }
+
+  Widget _workspaceContent(String root, Widget editor) {
+    final primary = IndexedStack(
+      index: _activeTool == null ? 0 : _activeTool!.index + 1,
+      sizing: StackFit.expand,
+      children: [
+        ExcludeFocus(
+          excluding: _activeTool != null,
+          child: LayoutBuilder(
+            builder: (_, area) => Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: editor),
+                if (_showCanvas) ...[
+                  _divider(
+                    vertical: true,
+                    move: (dx) => setState(
+                      () => _canvasFraction =
+                          (_canvasFraction - dx / area.maxWidth).clamp(
+                            .28,
+                            .65,
+                          ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: area.maxWidth * _canvasFraction,
+                    child: WorkspaceCanvas(
+                      root: root,
+                      editor: _editor,
+                      device: _device ?? _lastRunDevice,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
-          const SizedBox(width: 8),
-          Container(width: 1, height: 13, color: colors.hairline),
-          const SizedBox(width: 8),
-          Icon(
-            Icons.circle,
-            size: 6,
-            color: !_stoppingVM && _vmState == 'running'
-                ? colors.success
-                : colors.muted,
-          ),
-          const SizedBox(width: 5),
-          Text(
-            context.tr(_stoppingVM ? 'Shutting down' : _vmState),
-            style: TextStyle(color: colors.muted, fontSize: 12),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _header({required bool narrow}) {
-    final heading = Text(
-      context.tr('Workspace'),
-      style: TextStyle(
-        fontSize: narrow ? 23 : 25,
-        height: 1.1,
-        fontWeight: FontWeight.w700,
-        letterSpacing: -1.45,
-      ),
-    );
-    final status = Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        _vmStatus(),
-        OutlinedButton.icon(
-          onPressed:
-              _openingConsole ||
-                  _stoppingVM ||
-                  (_busy && !_waitingForLogin && _vmState != 'running')
-              ? null
-              : _openMacOSConsole,
-          icon: const Icon(Icons.desktop_windows_outlined, size: 16),
-          label: Text(context.tr('Open macOS Console')),
         ),
-        OutlinedButton.icon(
-          onPressed:
-              _busy || _openingConsole || _stoppingVM || _vmState != 'running'
-              ? null
-              : _stopVM,
-          icon: const Icon(Icons.power_settings_new_rounded, size: 16),
-          label: Text(context.tr('Shut down macOS')),
+        ExcludeFocus(
+          excluding: _activeTool != _WorkspaceTool.builds,
+          child: _toolTabs.contains(_WorkspaceTool.builds)
+              ? _output()
+              : const SizedBox.shrink(),
+        ),
+        ExcludeFocus(
+          excluding: _activeTool != _WorkspaceTool.devices,
+          child: _toolTabs.contains(_WorkspaceTool.devices)
+              ? _runTargetPage()
+              : const SizedBox.shrink(),
         ),
       ],
     );
-    if (narrow) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [heading, const SizedBox(height: 10), status],
-      );
-    }
-    return Row(
-      children: [
-        Expanded(child: heading),
-        const SizedBox(width: 12),
-        Flexible(fit: FlexFit.loose, flex: 3, child: status),
-      ],
-    );
-  }
-
-  Widget _projectSidebar(String root) {
-    final colors = GlassPalette.of(context);
-    return GlassPanel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    final tab = _panelTab;
+    // Keep the main pane at the same tree position when the panel opens.
+    return LayoutBuilder(
+      builder: (context, bounds) => Column(
         children: [
-          TabBar(
-            controller: _sidebarTabs,
-            labelPadding: const EdgeInsets.symmetric(horizontal: 3),
-            labelStyle: const TextStyle(fontSize: 12),
-            labelColor: colors.accent,
-            unselectedLabelColor: colors.muted,
-            dividerColor: colors.hairline,
-            indicatorColor: colors.accent,
-            tabs: [
-              Tab(text: context.tr('Files')),
-              Tab(text: context.tr('Dependencies')),
-            ],
-          ),
-          Expanded(
-            child: ListenableBuilder(
-              listenable: _sidebarTabs,
-              builder: (context, child) => IndexedStack(
-                index: _sidebarTabs.index,
-                children: [
-                  child!,
-                  if (_sidebarTabs.index == 1)
-                    DependenciesPanel(
-                      root: root,
-                      flutter: _flutter,
-                      xcodeTarget: _flutter ? null : _target.text.trim(),
-                    )
-                  else
-                    const SizedBox.shrink(),
-                ],
+          Expanded(child: primary),
+          if (tab != null)
+            TweenAnimationBuilder<double>(
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              tween: Tween(begin: 0, end: _showPanel ? 1 : 0),
+              builder: (_, progress, child) => Offstage(
+                offstage: progress == 0 && !_showPanel,
+                child: ClipRect(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    heightFactor: progress,
+                    child: child,
+                  ),
+                ),
               ),
-              child: ListenableBuilder(
-                listenable: _editor,
-                builder: (context, child) => ProjectTree(
-                  root: root,
-                  selected: _editor.selectedPath,
-                  onOpen: _openFile,
+              child: SizedBox(
+                key: const ValueKey('workspace-bottom-panel'),
+                height: bounds.maxHeight * .5,
+                child: ExcludeFocus(
+                  excluding: !_showPanel,
+                  child: WorkspacePanel(
+                    root: root,
+                    xcodeTarget: _flutter ? null : _target.text.trim(),
+                    flutter: _flutter,
+                    tab: tab,
+                    visible: _showPanel,
+                    log: _buildLog,
+                    output: _output(inPanel: true),
+                    onOpenLocation: _openLocation,
+                    onSelect: _openPanel,
+                    onClose: _hidePanel,
+                  ),
                 ),
               ),
             ),
-          ),
         ],
       ),
     );
   }
 
-  Widget _editorPanel() => GlassPanel(
-    child: ProjectEditor(controller: _editor, saveEnabled: !_packingSource),
-  );
-
-  Widget _workspaceArea(String root) => LayoutBuilder(
-    builder: (context, constraints) {
-      final content = Column(
+  Widget _workspaceArea(String root, BoxConstraints bounds) {
+    final width = bounds.maxWidth;
+    final left = (_navigatorFraction * width).clamp(
+      width < 560 ? 132.0 : 155.0,
+      width < 560 ? 165.0 : 286.0,
+    );
+    final right = (_inspectorFraction * width).clamp(
+      width < 560 ? 96.0 : 126.0,
+      320.0,
+    );
+    final colors = GlassPalette.of(context);
+    final editor = ProjectEditor(
+      controller: _editor,
+      showTabs: false,
+      saveEnabled: !_packingSource,
+      diagnostics: _lastBuildSucceeded == false && !_startingBuild
+          ? _buildLog
+          : null,
+      diagnosticsCapturedAt: _buildStartedAt,
+    );
+    return Material(
+      color: colors.backdrop,
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(child: _editorPanel()),
-          const SizedBox(height: 9),
-          SizedBox(
-            height: (constraints.maxHeight * .37)
-                .clamp(220.0, 360.0)
-                .toDouble(),
-            child: _output(),
+          _workspaceTitle(_showFiles ? left + 5 : 108),
+          if (_showMenus)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: _workspaceMenus(),
+            ),
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_showFiles) ...[
+                  SizedBox(width: left, child: _projectSidebar(root, left)),
+                  _divider(
+                    vertical: true,
+                    rule: false,
+                    move: (dx) => setState(
+                      () => _navigatorFraction = ((left + dx) / width).clamp(
+                        .12,
+                        .32,
+                      ),
+                    ),
+                  ),
+                ] else
+                  const SizedBox(width: 6),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 7),
+                    child: Material(
+                      color: colors.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(9),
+                        ),
+                        side: BorderSide(color: colors.hairline),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: _workspaceContent(root, editor),
+                    ),
+                  ),
+                ),
+                if (_showInspector && _activeTool == null) ...[
+                  _divider(
+                    vertical: true,
+                    move: (dx) => setState(
+                      () => _inspectorFraction = ((right - dx) / width).clamp(
+                        .12,
+                        .32,
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: right,
+                    child: ColoredBox(
+                      color: colors.panelSolid,
+                      child: FileInspector(root: root, editor: _editor),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ],
-      );
-      if (!_showFiles) return content;
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            width: (constraints.maxWidth * .22).clamp(175.0, 290.0).toDouble(),
-            child: _projectSidebar(root),
-          ),
-          const SizedBox(width: 9),
-          Expanded(child: content),
-        ],
-      );
-    },
-  );
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final root = _projectRoot;
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: root == null ? _launcher() : _workspace(root),
+      body: root == null
+          ? _launcher()
+          : CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.f10): () =>
+                    _toggleMenus(openFirst: true),
+                if (_showMenus)
+                  const SingleActivator(LogicalKeyboardKey.escape):
+                      _dismissMenus,
+                const SingleActivator(
+                  LogicalKeyboardKey.comma,
+                  control: true,
+                ): () =>
+                    DesktopWindow.showSettings(context),
+                const SingleActivator(
+                  LogicalKeyboardKey.keyS,
+                  control: true,
+                  shift: true,
+                ): _saveAll,
+                const SingleActivator(
+                  LogicalKeyboardKey.digit0,
+                  control: true,
+                ): () =>
+                    setState(() => _showFiles = !_showFiles),
+                const SingleActivator(
+                  LogicalKeyboardKey.digit0,
+                  control: true,
+                  alt: true,
+                ): () =>
+                    setState(() => _showInspector = !_showInspector),
+                const SingleActivator(
+                  LogicalKeyboardKey.keyY,
+                  control: true,
+                  shift: true,
+                ): _toggleOutput,
+                const SingleActivator(
+                  LogicalKeyboardKey.keyF,
+                  control: true,
+                  shift: true,
+                ): () =>
+                    _showSidebarTab(1),
+                const SingleActivator(
+                  LogicalKeyboardKey.keyK,
+                  control: true,
+                ): () =>
+                    _showSidebarTab(1),
+                const SingleActivator(
+                  LogicalKeyboardKey.keyL,
+                  control: true,
+                  shift: true,
+                ): _library,
+                const SingleActivator(
+                  LogicalKeyboardKey.keyR,
+                  control: true,
+                ): () =>
+                    _runFromToolbar(),
+                const SingleActivator(
+                  LogicalKeyboardKey.keyB,
+                  control: true,
+                ): () =>
+                    _runProject(launch: false),
+                const SingleActivator(LogicalKeyboardKey.period, control: true):
+                    _stopApp,
+              },
+              child: Focus(
+                autofocus: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (context, c) {
+                          final w = c.maxWidth < 355 ? 355.0 : c.maxWidth;
+                          final h = c.maxHeight < 336 ? 336.0 : c.maxHeight;
+                          final area = SizedBox(
+                            width: w,
+                            height: h,
+                            child: LayoutBuilder(
+                              builder: (_, size) => _workspaceArea(root, size),
+                            ),
+                          );
+                          if (w == c.maxWidth && h == c.maxHeight) return area;
+                          return SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SingleChildScrollView(child: area),
+                          );
+                        },
+                      ),
+                    ),
+                    _workspaceStatusBar(),
+                  ],
+                ),
+              ),
+            ),
     );
   }
-
-  Widget _workspace(String root) => LayoutBuilder(
-    builder: (context, constraints) {
-      final compact = constraints.maxWidth < 700 || constraints.maxHeight < 545;
-      final heading = _header(narrow: constraints.maxWidth < 580);
-      if (compact) {
-        return ListView(
-          padding: const EdgeInsets.all(10),
-          children: [
-            heading,
-            const SizedBox(height: 8),
-            _toolbar(root),
-            const SizedBox(height: 8),
-            if (_showFiles) ...[
-              SizedBox(height: 210, child: _projectSidebar(root)),
-              const SizedBox(height: 8),
-            ],
-            SizedBox(height: 340, child: _editorPanel()),
-            const SizedBox(height: 8),
-            SizedBox(height: 300, child: _output()),
-          ],
-        );
-      }
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            heading,
-            const SizedBox(height: 8),
-            _toolbar(root),
-            const SizedBox(height: 8),
-            Expanded(child: _workspaceArea(root)),
-          ],
-        ),
-      );
-    },
-  );
 }

@@ -242,15 +242,20 @@ void main() {
       await tester.pumpWidget(PomeCode(recentProjects: RecentProjectsStore()));
       await tester.pumpAndSettle();
       await pressLauncherButton(tester);
+      await tester.tap(find.byTooltip('Show bottom panel'));
+      await tester.pumpAndSettle();
+      final footer = find.byKey(const ValueKey('workspace-status-bar'));
+      final footerBounds = tester.getRect(footer);
       final console = tester.widget<BuildConsole>(find.byType(BuildConsole));
       console.log.append(const BuildLogEntry('log from last build'));
       project.deleteSync();
       await tester.pump();
 
-      await tester.tap(find.text('Build iOS'));
+      await tester.tap(find.byTooltip('Build iOS'));
       await tester.pump();
       expect(find.text('Choose an existing project folder.'), findsOneWidget);
       expect(find.text('log from last build'), findsOneWidget);
+      expect(tester.getRect(footer), footerBounds);
     },
   );
 }

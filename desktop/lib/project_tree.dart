@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -13,11 +14,13 @@ class ProjectTree extends StatefulWidget {
     required this.root,
     required this.selected,
     required this.onOpen,
+    this.compact = false,
   });
 
   final String? root;
   final String? selected;
   final ValueChanged<String> onOpen;
+  final bool compact;
 
   @override
   State<ProjectTree> createState() => _ProjectTreeState();
@@ -35,6 +38,114 @@ class _ProjectTreeState extends State<ProjectTree> {
   final _expanded = <String>{};
   final _folders = <String, _Folder>{};
   Future<String>? _root;
+  final _filter = TextEditingController();
+  List<_Entry> _matches = [];
+  Timer? _filterTimer;
+  int _filterRequest = 0;
+
+  @override
+  void dispose() {
+    _filterRequest++;
+    _filterTimer?.cancel();
+    _filter.dispose();
+    super.dispose();
+  }
+
+  void _filterChanged(String text) {
+    final request = ++_filterRequest;
+    _filterTimer?.cancel();
+    setState(() => _matches = []);
+    final query = text.trim().toLowerCase();
+    if (query.isEmpty || _root == null) return;
+    _filterTimer = Timer(const Duration(milliseconds: 180), () async {
+      final root = await _root!;
+      final stack = [Directory(root)];
+      final matches = <_Entry>[];
+      while (stack.isNotEmpty &&
+          matches.length < 200 &&
+          request == _filterRequest) {
+        try {
+          await for (final item in stack.removeLast().list(
+            followLinks: false,
+          )) {
+            if (request != _filterRequest || matches.length == 200) break;
+            final path = item.path
+                .substring(root.length)
+                .replaceAll('\\', '/')
+                .replaceFirst(RegExp(r'^/'), '');
+            final name = path.split('/').last;
+            if (item is Directory && !skipProjectDirectory(name, path)) {
+              stack.add(item);
+            }
+            if (item is File && path.toLowerCase().contains(query)) {
+              matches.add((name: name, relative: path, directory: false));
+            }
+          }
+        } on FileSystemException {
+          continue;
+        }
+      }
+      if (mounted && request == _filterRequest) {
+        setState(
+          () =>
+              _matches = matches
+                ..sort((a, b) => a.relative.compareTo(b.relative)),
+        );
+      }
+    });
+  }
+
+  Future<void> _newFile(String parent) async {
+    final root = _root;
+    if (root == null) return;
+    var name = parent.isEmpty ? '' : '$parent/';
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(c.tr('New file')),
+        content: TextFormField(
+          autofocus: true,
+          initialValue: name,
+          decoration: InputDecoration(labelText: c.tr('Project-relative path')),
+          onChanged: (v) => name = v,
+          onFieldSubmitted: (v) => Navigator.pop(c, v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: Text(c.tr('Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, name),
+            child: Text(c.tr('Create')),
+          ),
+        ],
+      ),
+    );
+    if (selected == null || selected.trim().isEmpty || root != _root) return;
+    try {
+      final relative = normalizeProjectPath(selected.trim());
+      final canonical = await root;
+      final split = relative.lastIndexOf('/');
+      final directory = split < 0
+          ? canonical
+          : await resolveProjectPath(
+              canonical,
+              relative.substring(0, split),
+              directory: true,
+            );
+      await File('$directory/${relative.split('/').last}')
+          .create(exclusive: true);
+      if (!mounted || root != _root) return;
+      setState(_reset);
+      widget.onOpen(relative);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$e')));
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -53,6 +164,10 @@ class _ProjectTreeState extends State<ProjectTree> {
   }
 
   void _reset() {
+    _filterTimer?.cancel();
+    _filterRequest++;
+    _filter.clear();
+    _matches = [];
     _expanded.clear();
     _folders.clear();
     final root = widget.root;
@@ -103,7 +218,7 @@ class _ProjectTreeState extends State<ProjectTree> {
         final name = item.path.split(Platform.pathSeparator).last;
         final path = relative.isEmpty ? name : '$relative/$name';
         if (item is! File && item is! Directory) continue;
-        if (item is Directory && _skipDirectory(name, path)) continue;
+        if (item is Directory && skipProjectDirectory(name, path)) continue;
         children.add((
           name: name,
           relative: path,
@@ -125,20 +240,6 @@ class _ProjectTreeState extends State<ProjectTree> {
     } on ProjectEditorException {
       if (mounted && root == _root) setState(() => folder.failed = true);
     }
-  }
-
-  bool _skipDirectory(String name, String path) {
-    return const {
-          '.dart_tool',
-          '.git',
-          '.symlinks',
-          'deriveddata',
-          'node_modules',
-          'pods',
-          'xcuserdata',
-        }.contains(name.toLowerCase()) ||
-        path.toLowerCase() == 'build' ||
-        name.startsWith('.pome-save-');
   }
 
   void _appendRows(List<_Row> rows, String path, int depth) {
@@ -165,11 +266,14 @@ class _ProjectTreeState extends State<ProjectTree> {
   }
 
   Widget _row(_Row row, GlassPalette colors) {
-    final indent = 8.0 + min(row.depth * 12.0, 72.0);
+    final treeInset = widget.compact ? 6.0 : 8.0;
+    final indentStep = widget.compact ? 10.0 : 12.0;
+    final indent = treeInset + min(row.depth * indentStep, 72.0);
+    final endInset = widget.compact ? 4.0 : 8.0;
     final entry = row.entry;
     if (entry == null) {
       return Padding(
-        padding: EdgeInsets.only(left: indent, right: 8),
+        padding: EdgeInsets.only(left: indent, right: endInset),
         child: Align(
           alignment: Alignment.centerLeft,
           child: Text(
@@ -186,43 +290,71 @@ class _ProjectTreeState extends State<ProjectTree> {
       button: true,
       selected: selected,
       expanded: entry.directory ? expanded : null,
-      child: Material(
-        color: selected ? colors.well : Colors.transparent,
-        child: InkWell(
-          onTap: entry.directory
-              ? () => _toggle(entry.relative)
-              : () => widget.onOpen(entry.relative),
-          child: Padding(
-            padding: EdgeInsets.only(left: indent, right: 8),
-            child: Row(
-              children: [
-                if (entry.directory)
+      child: GestureDetector(
+        onSecondaryTapUp: (details) async {
+          final point = details.globalPosition;
+          final size = Overlay.of(context).context.size!;
+          final chosen = await showMenu<bool>(
+            context: context,
+            position: RelativeRect.fromRect(
+              point & const Size(1, 1),
+              Offset.zero & size,
+            ),
+            items: [
+              PopupMenuItem(value: true, child: Text(context.tr('New file'))),
+            ],
+          );
+          if (chosen == true && mounted) {
+            final folder = entry.directory
+                ? entry.relative
+                : entry.relative
+                      .split('/')
+                      .take(entry.relative.split('/').length - 1)
+                      .join('/');
+            await _newFile(folder);
+          }
+        },
+        child: Material(
+          color: selected ? colors.well : Colors.transparent,
+          child: InkWell(
+            onTap: entry.directory
+                ? () => _toggle(entry.relative)
+                : () => widget.onOpen(entry.relative),
+            child: Padding(
+              padding: EdgeInsets.only(left: indent, right: endInset),
+              child: Row(
+                children: [
+                  if (entry.directory)
+                    Icon(
+                      expanded ? Icons.expand_more : Icons.chevron_right,
+                      color: colors.muted,
+                      size: 16,
+                    )
+                  else
+                    const SizedBox(width: 16),
                   Icon(
-                    expanded ? Icons.expand_more : Icons.chevron_right,
-                    color: colors.muted,
+                    entry.directory
+                        ? Icons.folder_rounded
+                        : Icons.description_outlined,
+                    color: selected ? colors.accent : colors.muted,
                     size: 16,
-                  )
-                else
-                  const SizedBox(width: 16),
-                Icon(
-                  entry.directory
-                      ? Icons.folder_outlined
-                      : Icons.description_outlined,
-                  color: selected ? colors.accent : colors.muted,
-                  size: 16,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Tooltip(
-                    message: entry.name,
-                    child: Text(
-                      entry.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: colors.ink, fontSize: 13),
+                  ),
+                  SizedBox(width: widget.compact ? 4 : 6),
+                  Expanded(
+                    child: Tooltip(
+                      message: _filter.text.isEmpty
+                          ? entry.name
+                          : entry.relative,
+                      child: Text(
+                        entry.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: colors.ink, fontSize: 14),
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -234,26 +366,35 @@ class _ProjectTreeState extends State<ProjectTree> {
   Widget build(BuildContext context) {
     final colors = GlassPalette.of(context);
     final rows = <_Row>[];
-    if (_root != null) _appendRows(rows, '', 0);
+    if (_root != null) {
+      if (_filter.text.trim().isEmpty) {
+        _appendRows(rows, '', 0);
+      } else {
+        rows.addAll(
+          _matches.map((entry) => (entry: entry, depth: 0, status: null)),
+        );
+      }
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 12, right: 3),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(context.tr('Project files'), style: sectionTitle),
-              ),
-              IconButton(
-                tooltip: context.tr('Refresh project files'),
-                onPressed: _root == null ? null : () => setState(_reset),
-                icon: const Icon(Icons.refresh_rounded, size: 16),
-              ),
-            ],
+        if (!widget.compact)
+          Padding(
+            padding: const EdgeInsets.only(left: 12, right: 3),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(context.tr('Project files'), style: sectionTitle),
+                ),
+                IconButton(
+                  tooltip: context.tr('Refresh project files'),
+                  onPressed: _root == null ? null : () => setState(_reset),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                ),
+              ],
+            ),
           ),
-        ),
-        Divider(height: 1, color: colors.hairline),
+        if (!widget.compact) Divider(height: 1, color: colors.hairline),
         Expanded(
           child: _root == null
               ? Padding(
@@ -264,11 +405,52 @@ class _ProjectTreeState extends State<ProjectTree> {
                   ),
                 )
               : ListView.builder(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  padding: EdgeInsets.symmetric(
+                    vertical: 4,
+                    horizontal: widget.compact ? 2 : 0,
+                  ),
                   itemCount: rows.length,
-                  itemExtent: 28,
+                  itemExtent: 24,
                   itemBuilder: (context, index) => _row(rows[index], colors),
                 ),
+        ),
+        Divider(height: 1, color: colors.hairline),
+        SizedBox(
+          height: 32,
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: context.tr('New file'),
+                padding: EdgeInsets.zero,
+                icon: const Icon(Icons.add, size: 16),
+                onPressed: _root == null ? null : () => _newFile(''),
+              ),
+              if (widget.compact)
+                IconButton(
+                  tooltip: context.tr('Refresh project files'),
+                  padding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.refresh_rounded, size: 15),
+                  onPressed: _root == null ? null : () => setState(_reset),
+                ),
+              Expanded(
+                child: TextField(
+                  controller: _filter,
+                  onChanged: _filterChanged,
+                  style: const TextStyle(fontSize: 12),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    hintText: context.tr('Filter files'),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 5),
+            ],
+          ),
         ),
       ],
     );

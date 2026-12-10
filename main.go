@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 )
 
@@ -20,11 +21,15 @@ Usage: pome [global options] <command>
   vm status | start | stop | console  Manage an existing Reims VM
   screen-recording                  Ask macOS for capture permission
   xcode                             Open Xcode in macOS
+  xcode --source <dir> --project <name.xcodeproj>  Open a project copy on macOS
   schemes [options]                 List native Xcode schemes as JSON
+  preview --file <swift> [--device UDID]   Run a standalone SwiftUI preview
+  terminate <UDID> <bundle-id>      Stop an app on its simulator
   devices                           List available iPhone simulators as JSON
   stream [--device UDID] [--input]  Stream a booted Simulator as framed JPEG
   build [options]                   Build an iOS app for Simulator
   run [options]                     Sync, build and run an iOS app
+  debug [options] [--breakpoint file:line]  Debug a simulator app with LLDB
 
 Global options go before the command. Run 'pome build --help' or 'pome run --help' for project options.
 `
@@ -107,17 +112,32 @@ func execute(ctx context.Context, args []string, out, log io.Writer) error {
 		return errors.New("SSH port must be 0–65535 and ready timeout must be positive")
 	}
 
-	if args[0] == "build" || args[0] == "run" {
+	if args[0] == "build" || args[0] == "run" || args[0] == "debug" {
 		return app.build(ctx, args[0], args[1:])
 	}
 	if args[0] == "schemes" {
 		return app.schemes(ctx, args[1:])
+	}
+	if args[0] == "xcode" && len(args) > 1 {
+		return app.xcodeProject(ctx, args[1:])
 	}
 	if args[0] == "stream" {
 		return app.stream(ctx, args[1:])
 	}
 	if args[0] == "doctor" && len(args) == 2 && args[1] == "--json" {
 		return app.connectionReport(ctx)
+	}
+	if args[0] == "preview" {
+		return app.preview(ctx, args[1:])
+	}
+	if args[0] == "terminate" {
+		if len(args) != 3 || !deviceID.MatchString(args[1]) || args[2] == "" || strings.HasPrefix(args[2], "-") {
+			return errors.New("supply the simulator UDID and the running app bundle ID")
+		}
+		if err := app.checkSSH(); err != nil {
+			return err
+		}
+		return app.ssh(ctx, nil, out, log, "/usr/bin/xcrun", "simctl", "terminate", args[1], args[2])
 	}
 	if len(args) != 1 && args[0] != "vm" {
 		return fmt.Errorf("unexpected arguments for %q", args[0])

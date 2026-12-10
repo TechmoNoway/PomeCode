@@ -108,11 +108,28 @@ T? _eventField<T>(Map<String, dynamic> event, String key) {
 
 class BuildLog extends ChangeNotifier {
   final _entries = <BuildLogEntry>[];
+  final _issues = <BuildLogEntry>[];
   int _session = 0;
+  int _errorCount = 0;
+  BuildLogEntry? _firstError;
+  BuildLogEntry? _firstSourceError;
+  final _errorLines = <String, Set<int>>{};
 
   int get session => _session;
   int get length => _entries.length;
   bool get isEmpty => _entries.isEmpty;
+  int get errorCount =>
+      _errorCount == 0 && _firstError != null ? 1 : _errorCount;
+  int get issueCount => _issues.length + (errorCount - _errorCount);
+
+  Iterable<BuildLogEntry> get issues sync* {
+    yield* _issues;
+    if (_errorCount == 0 && _firstError != null) yield _firstError!;
+  }
+
+  BuildLogEntry? get primaryError => _firstSourceError ?? _firstError;
+  Set<int> errorLinesFor(String path) =>
+      Set.unmodifiable(_errorLines[path] ?? const <int>{});
 
   BuildLogEntry operator [](int index) => _entries[index];
 
@@ -121,11 +138,33 @@ class BuildLog extends ChangeNotifier {
   void start() {
     _session++;
     _entries.clear();
+    _issues.clear();
+    _errorCount = 0;
+    _firstError = null;
+    _firstSourceError = null;
+    _errorLines.clear();
     notifyListeners();
   }
 
   void append(BuildLogEntry entry) {
     _entries.add(entry);
+    if (entry.severity == BuildLogSeverity.error) {
+      _firstError ??= entry;
+      if (entry.message.trim() != '** BUILD FAILED **' &&
+          !(entry.source == BuildLogSource.system &&
+              entry.message.startsWith('pome:'))) {
+        _errorCount++;
+        _issues.add(entry);
+      }
+      final source = entry.relativeFile;
+      final line = entry.line;
+      if (source != null && source.isNotEmpty && line != null && line > 0) {
+        _firstSourceError ??= entry;
+        _errorLines.putIfAbsent(source, () => {}).add(line);
+      }
+    } else if (entry.severity == BuildLogSeverity.warning) {
+      _issues.add(entry);
+    }
     notifyListeners();
   }
 }

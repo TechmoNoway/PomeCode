@@ -12,6 +12,7 @@ import 'package:pomecode_desktop/project_dependencies.dart';
 import 'package:pomecode_desktop/project_editor.dart';
 import 'package:pomecode_desktop/project_tree.dart';
 import 'package:pomecode_desktop/recent_projects.dart';
+import 'package:pomecode_desktop/source_buffer.dart';
 
 import 'launcher_test_support.dart';
 
@@ -52,22 +53,21 @@ void main() {
     await pressLauncherButton(tester);
 
     expect(find.byType(ProjectTree), findsOneWidget);
-    expect(find.text('Open macOS Console'), findsOneWidget);
-    expect(find.text('Build iOS'), findsOneWidget);
-    expect(find.text('Run on iPhone'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.byType(BuildConsole)).dy,
-      greaterThan(tester.getBottomLeft(find.byType(ProjectEditor)).dy),
-    );
+    expect(find.byTooltip('Workspace actions'), findsOneWidget);
+    expect(find.byType(BuildConsole), findsNothing);
     expect(
       Theme.of(tester.element(find.byType(ProjectEditor))).brightness,
       Brightness.dark,
     );
 
     final tree = tester.state(find.byType(ProjectTree));
+    await tester.tap(find.byTooltip('Workspace actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SubmenuButton, 'View'));
+    await tester.pumpAndSettle();
     await tester.runAsync(() async {
       await tester.tap(find.text('Dependencies'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       final lockfiles = find.descendant(
         of: find.byType(DependenciesPanel),
         matching: find.byType(FutureBuilder<List<DependencyLockfile>>),
@@ -82,7 +82,23 @@ void main() {
     await tester.tap(find.text('Files'));
     await tester.pumpAndSettle();
     expect(tester.state(find.byType(ProjectTree)), same(tree));
+    await tester.tap(find.byTooltip('Workspace actions'));
+    await tester.pumpAndSettle();
+    final footer = find.byKey(const ValueKey('workspace-status-bar'));
+    final hidePanel = find.descendant(
+      of: footer,
+      matching: find.byTooltip('Hide bottom panel'),
+    );
+    await tester.tap(hidePanel);
+    await tester.pumpAndSettle();
 
+    final editorFinder = find.byType(ProjectEditor);
+    final editor = tester.widget<ProjectEditor>(editorFinder).controller;
+    final editorPane = tester.getRect(editorFinder);
+    await tester.tap(find.byKey(const ValueKey('workspace-nav-Builds')));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(BuildConsole)), editorPane);
+    expect(editorFinder.hitTestable(), findsNothing);
     final console = tester.widget<BuildConsole>(find.byType(BuildConsole));
     const warning = 'LocalPod.swift:4:5: warning: deprecated API';
     console.log.append(
@@ -99,9 +115,6 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final editor = tester
-        .widget<ProjectEditor>(find.byType(ProjectEditor))
-        .controller;
     await tester.runAsync(() async {
       final opened = Completer<void>();
       void observe() {
@@ -122,10 +135,61 @@ void main() {
     await tester.pumpAndSettle();
 
     final buffer = tester
-        .widget<EditableText>(find.byType(EditableText))
+        .widget<EditableText>(
+          find.descendant(
+            of: find.byType(ProjectEditor),
+            matching: find.byType(EditableText),
+          ),
+        )
         .controller;
     expect(buffer.text, source);
     expect(buffer.selection.baseOffset, source.indexOf('let second') + 4);
     expect(console.log.text, warning);
+    final tabs = find.byType(ProjectEditorTabs);
+    expect(
+      find.descendant(of: tabs, matching: find.text('LocalPod.swift')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: tabs, matching: find.text('Builds')),
+      findsOneWidget,
+    );
+    expect(editorFinder.hitTestable(), findsOneWidget);
+    expect(
+      tester.getCenter(tabs).dy,
+      tester.getCenter(find.byTooltip('Close')).dy,
+    );
+    final gutter = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is SourceLineNumbers,
+    );
+    final firstLine = tester.getTopLeft(gutter) + const Offset(10, 8);
+    await tester.tapAt(firstLine);
+    await tester.pump();
+    expect(editor.breakpointArguments, ['Vendor/LocalPod.swift:1']);
+    await tester.tapAt(firstLine);
+    await tester.pump();
+    expect(editor.breakpointArguments, isEmpty);
+
+    final before = tester.getRect(editorFinder);
+    final footerBounds = tester.getRect(footer);
+    await tester.tap(find.byTooltip('Show bottom panel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('workspace-panel-warnings')));
+    await tester.pumpAndSettle();
+    final panel = find.byKey(const ValueKey('workspace-bottom-panel'));
+    expect(tester.getSize(panel).height, closeTo(before.height / 2, 1));
+    expect(tester.getRect(editorFinder).bottom, tester.getRect(panel).top);
+    expect(tester.getRect(footer), footerBounds);
+    expect(tester.state(find.byType(ProjectTree)), same(tree));
+    expect(find.text('LocalPod · 1'), findsOneWidget);
+    await tester.tap(find.textContaining(warning).hitTestable());
+    await tester.pumpAndSettle();
+    expect(editor.selectedPath, 'Vendor/LocalPod.swift');
+    expect(panel.hitTestable(), findsOneWidget);
+
+    await tester.tap(hidePanel);
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(tester.getRect(editorFinder), before);
   });
 }

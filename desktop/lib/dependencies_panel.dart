@@ -165,8 +165,17 @@ class _DependenciesPanelState extends State<DependenciesPanel> {
     };
     final preferred = withPackages.length == 1 ? withPackages.single : null;
     final rows = <WidgetBuilder>[];
-    for (final manager in DependencyManager.values) {
+    for (final manager in const [
+      DependencyManager.swiftPackageManager,
+      DependencyManager.cocoaPods,
+      DependencyManager.flutterPub,
+    ]) {
       final files = lockfiles.where((file) => file.manager == manager);
+      if (!widget.flutter &&
+          manager == DependencyManager.flutterPub &&
+          files.every((file) => file.status == LockfileStatus.missing)) {
+        continue;
+      }
       final canExpand = files.any((file) => file.dependencies.isNotEmpty);
       final expanded = _expanded[manager] ?? manager == preferred;
       rows.add(

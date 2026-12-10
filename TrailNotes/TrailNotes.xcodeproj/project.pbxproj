@@ -1,0 +1,24 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 77;
+ objects = {
+  000000000000000000000001 = {isa = PBXProject; attributes = {LastSwiftUpdateCheck = 2600; LastUpgradeCheck = 2600;}; buildConfigurationList = 00000000000000000000000A; developmentRegion = en; knownRegions = (en, Base); mainGroup = 000000000000000000000002; productRefGroup = 000000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (000000000000000000000005);};
+  000000000000000000000002 = {isa = PBXGroup; children = (000000000000000000000003,000000000000000000000004); sourceTree = "<group>";};
+  000000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = "TrailNotes"; sourceTree = "<group>";};
+  000000000000000000000004 = {isa = PBXGroup; name = Products; children = (000000000000000000000006); sourceTree = "<group>";};
+  000000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = 00000000000000000000000B; buildPhases = (000000000000000000000007,000000000000000000000008,000000000000000000000009); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (000000000000000000000003); name = "TrailNotes"; productName = "TrailNotes"; productReference = 000000000000000000000006; productType = "com.apple.product-type.application";};
+  000000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = "TrailNotes.app"; sourceTree = BUILT_PRODUCTS_DIR;};
+  000000000000000000000007 = {isa = PBXSourcesBuildPhase; files = (); runOnlyForDeploymentPostprocessing = 0; buildActionMask = 2147483647;};
+  000000000000000000000008 = {isa = PBXFrameworksBuildPhase; files = (); runOnlyForDeploymentPostprocessing = 0; buildActionMask = 2147483647;};
+  000000000000000000000009 = {isa = PBXResourcesBuildPhase; files = (); runOnlyForDeploymentPostprocessing = 0; buildActionMask = 2147483647;};
+  00000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (00000000000000000000000C,00000000000000000000000D); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+  00000000000000000000000B = {isa = XCConfigurationList; buildConfigurations = (00000000000000000000000E,00000000000000000000000F); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;};
+  00000000000000000000000C = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = iphoneos; ONLY_ACTIVE_ARCH = YES; ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone";};};
+  00000000000000000000000D = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = iphoneos; ALWAYS_SEARCH_USER_PATHS = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0;};};
+  00000000000000000000000E = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_NAME = "TrailNotes"; PRODUCT_BUNDLE_IDENTIFIER = "com.example.TrailNotes"; MARKETING_VERSION = 1.0; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_UILaunchScreen_Generation = YES; TARGETED_DEVICE_FAMILY = "1,2"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;};};
+  00000000000000000000000F = {isa = XCBuildConfiguration; name = Release; buildSettings = {PRODUCT_NAME = "TrailNotes"; PRODUCT_BUNDLE_IDENTIFIER = "com.example.TrailNotes"; MARKETING_VERSION = 1.0; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_UILaunchScreen_Generation = YES; TARGETED_DEVICE_FAMILY = "1,2"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;};};
+ };
+ rootObject = 000000000000000000000001;
+}

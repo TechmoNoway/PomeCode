@@ -91,10 +91,16 @@ Stream<T> newestFrames<T extends Object>(Stream<T> frames) {
 }
 
 class SimulatorViewer extends StatefulWidget {
-  const SimulatorViewer({super.key, required this.device, this.title});
+  const SimulatorViewer({
+    super.key,
+    required this.device,
+    this.title,
+    this.embedded = false,
+  });
 
   final String device;
   final String? title;
+  final bool embedded;
 
   @override
   State<SimulatorViewer> createState() => _SimulatorViewerState();
@@ -726,18 +732,58 @@ class _SimulatorViewerState extends State<SimulatorViewer>
   @override
   Widget build(BuildContext context) {
     final colors = GlassPalette.of(context);
+    if (widget.embedded) {
+      return ColoredBox(
+        color: colors.surface,
+        child: Column(
+          children: [
+            Expanded(child: _surface()),
+            SizedBox(
+              height: 27,
+              child: Row(
+                children: [
+                  const SizedBox(width: 8),
+                  const Icon(Icons.phone_iphone, size: 14),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      context.message(_status),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 10),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: context.tr('Reconnect'),
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(Icons.refresh, size: 15),
+                    onPressed: _connect,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: Padding(
-        padding: const EdgeInsets.all(12),
-        child: GlassPanel(
+        padding: const EdgeInsets.all(8),
+        child: Material(
+          color: colors.panelSolid,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: colors.hairline),
+          ),
+          clipBehavior: Clip.antiAlias,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _toolbar(),
-                const SizedBox(height: 4),
+                const Divider(height: 5),
                 Expanded(
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(10),
@@ -746,14 +792,28 @@ class _SimulatorViewerState extends State<SimulatorViewer>
                 ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(4, 10, 4, 11),
-                  child: Text(
-                    _live
-                        ? '${context.message(_status)} · ${context.message(_inputStatus)}'
-                        : context.message(_status),
-                    style: TextStyle(
-                      color: _live ? colors.success : colors.muted,
-                      fontSize: 12,
-                    ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _live
+                            ? Icons.videocam_outlined
+                            : Icons.videocam_off_outlined,
+                        size: 16,
+                        color: _live ? colors.success : colors.muted,
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          _live
+                              ? '${context.message(_status)} · ${context.message(_inputStatus)}'
+                              : context.message(_status),
+                          style: TextStyle(
+                            color: _live ? colors.success : colors.muted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],

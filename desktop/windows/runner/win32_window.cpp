@@ -94,6 +94,14 @@ LRESULT CaptionHitTest(HWND window, LPARAM position) {
   if (!can_maximize) {
     return HTCLIENT;  // Flutter hit-tests the launcher background and overlays.
   }
+  if (GetPropW(window, L"PomeWorkspaceToolbar")) {
+    // WorkspaceWindowControls places maximize in the second 22-wide slot.
+    if (point.x >= Scale(32, scale) && point.x < Scale(54, scale) &&
+        point.y >= Scale(7, scale) && point.y < Scale(35, scale)) {
+      return HTMAXBUTTON;
+    }
+    return HTCLIENT;
+  }
   if (from_right > Scale(kCaptionButtonWidth * kCaptionButtonCount, scale)) {
     return HTCAPTION;
   }
@@ -269,6 +277,8 @@ bool Win32Window::SetLauncherMode(bool enabled) {
   }
 
   launcher_mode_ = enabled;
+  if (enabled) RemovePropW(window, L"PomeWorkspaceToolbar");
+  else SetPropW(window, L"PomeWorkspaceToolbar", reinterpret_cast<HANDLE>(1));
   ConfigureWindowCorners(window, enabled);
   bool positioned = false;
   if (!enabled && workspace_placement_) {
@@ -290,6 +300,8 @@ bool Win32Window::SetLauncherMode(bool enabled) {
   }
   if (!positioned) {
     launcher_mode_ = !enabled;
+    if (launcher_mode_) RemovePropW(window, L"PomeWorkspaceToolbar");
+    else SetPropW(window, L"PomeWorkspaceToolbar", reinterpret_cast<HANDLE>(1));
     SetWindowLongPtr(window, GWL_STYLE, previous_style);
     ConfigureWindowCorners(window, launcher_mode_);
     SetWindowPlacement(window, &previous);

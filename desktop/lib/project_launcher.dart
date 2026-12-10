@@ -7,9 +7,6 @@ import 'desktop_window.dart';
 import 'language.dart';
 import 'recent_projects.dart';
 
-const _ink = Color(0xffe7e8ed);
-const _muted = Color(0xffb3b7c8);
-
 class ProjectLauncher extends StatelessWidget {
   const ProjectLauncher({
     super.key,
@@ -111,167 +108,160 @@ class ProjectLauncher extends StatelessWidget {
     IconData icon,
     String label,
     VoidCallback? callback,
-  ) => TextButton(
-    onPressed: busy ? null : callback,
-    style: TextButton.styleFrom(
-      backgroundColor: const Color(0x0affffff),
-      foregroundColor: _ink,
-      disabledForegroundColor: _muted,
-      minimumSize: const Size(0, 38),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      visualDensity: VisualDensity.standard,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      shape: const StadiumBorder(),
-    ),
-    child: Row(
-      children: [
-        Icon(icon, size: 19, color: _muted),
-        const SizedBox(width: 10),
-        Flexible(
-          child: Text(
-            context.tr(label),
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+  ) {
+    final colors = GlassPalette.of(context);
+    return TextButton(
+      onPressed: busy ? null : callback,
+      style: TextButton.styleFrom(
+        backgroundColor: colors.well,
+        foregroundColor: colors.ink,
+        disabledForegroundColor: colors.muted,
+        minimumSize: const Size(0, 38),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.standard,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 19),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Text(
+              context.tr(label),
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 
-  Widget _identityAndActions(BuildContext context, {required bool narrow}) =>
-      Padding(
-        padding: EdgeInsets.only(
-          top: narrow ? 45 : 16,
-          bottom: narrow ? 20 : 0,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(26),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x243a76b9), blurRadius: 34),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(26),
-                child: Image.asset(
-                  'assets/launcher-icon.png',
-                  width: 108,
-                  height: 108,
-                  excludeFromSemantics: true,
+  Widget _identityAndActions(BuildContext context, {required bool narrow}) {
+    final colors = GlassPalette.of(context);
+    return Padding(
+      padding: EdgeInsets.only(top: narrow ? 45 : 16, bottom: narrow ? 20 : 0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const ExcludeSemantics(child: PomeMark(size: 108)),
+          const SizedBox(height: 12),
+          Text(
+            'PomeCode',
+            style: TextStyle(
+              color: colors.ink,
+              fontSize: 36,
+              height: 1.2,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -1,
+            ),
+          ),
+          Text(
+            version == null ? '' : '${context.tr('Version')} $version',
+            style: TextStyle(color: colors.muted, fontSize: 13, height: 1.4),
+          ),
+          SizedBox(height: narrow ? 24 : 48),
+          FractionallySizedBox(
+            widthFactor: narrow ? 0.88 : 358 / 474,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _action(
+                  context,
+                  Icons.add_box_outlined,
+                  'Create New Project…',
+                  onCreate,
+                ),
+                const SizedBox(height: 7),
+                _action(
+                  context,
+                  Icons.save_alt_outlined,
+                  'Clone Git Repository…',
+                  onClone,
+                ),
+                const SizedBox(height: 7),
+                _action(
+                  context,
+                  Icons.folder_open_outlined,
+                  'Open Existing Project…',
+                  onBrowse,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _recentItem(BuildContext context, RecentProject project) {
+    final colors = GlassPalette.of(context);
+    return Row(
+      children: [
+        Expanded(
+          child: InkWell(
+            onTap: busy ? null : () => onOpenRecent(project),
+            child: Tooltip(
+              message: project.path,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      project.flutter ? Icons.flutter_dash : Icons.code_rounded,
+                      color: colors.muted,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            project.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: colors.ink,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            project.path,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: colors.muted, fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-            const SizedBox(height: 12),
-            const Text(
-              'PomeCode',
-              style: TextStyle(
-                color: _ink,
-                fontSize: 36,
-                height: 1.2,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -1,
-              ),
-            ),
-            Text(
-              version == null ? '' : '${context.tr('Version')} $version',
-              style: const TextStyle(color: _muted, fontSize: 13, height: 1.4),
-            ),
-            SizedBox(height: narrow ? 24 : 48),
-            FractionallySizedBox(
-              widthFactor: narrow ? 0.88 : 358 / 474,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _action(
-                    context,
-                    Icons.add_box_outlined,
-                    'Create New Project…',
-                    onCreate,
-                  ),
-                  const SizedBox(height: 7),
-                  _action(
-                    context,
-                    Icons.save_alt_outlined,
-                    'Clone Git Repository…',
-                    onClone,
-                  ),
-                  const SizedBox(height: 7),
-                  _action(
-                    context,
-                    Icons.folder_open_outlined,
-                    'Open Existing Project…',
-                    onBrowse,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
-
-  Widget _recentItem(BuildContext context, RecentProject project) => Row(
-    children: [
-      Expanded(
-        child: InkWell(
-          onTap: busy ? null : () => onOpenRecent(project),
-          child: Tooltip(
-            message: project.path,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
-                children: [
-                  Icon(
-                    project.flutter ? Icons.flutter_dash : Icons.code_rounded,
-                    color: _muted,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          project.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: _ink,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        Text(
-                          project.path,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: _muted, fontSize: 11),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ),
         ),
-      ),
-      IconButton(
-        tooltip: context.tr('Remove from recent projects'),
-        visualDensity: VisualDensity.compact,
-        icon: const Icon(Icons.close_rounded, color: _muted, size: 16),
-        onPressed: busy ? null : () => onRemoveRecent(project),
-      ),
-    ],
-  );
+        IconButton(
+          tooltip: context.tr('Remove from recent projects'),
+          visualDensity: VisualDensity.compact,
+          icon: Icon(Icons.close_rounded, color: colors.muted, size: 16),
+          onPressed: busy ? null : () => onRemoveRecent(project),
+        ),
+      ],
+    );
+  }
 
   Widget _recents(BuildContext context, {required bool narrow}) {
+    final colors = GlassPalette.of(context);
     return ColoredBox(
       color: acrylic
-          ? const Color(0xff2c2c30).withValues(
+          ? colors.panelSolid.withValues(
               alpha: AppearancePreferences.of(context).panelOpacity / 200,
             )
-          : const Color(0xff2c2c30),
+          : colors.panelSolid,
       child: LayoutBuilder(
         builder: (context, bounds) {
           final content = ConstrainedBox(
@@ -292,15 +282,26 @@ class ProjectLauncher extends StatelessWidget {
                                 : 'No Recent Projects',
                           ),
                           textAlign: TextAlign.center,
-                          style: const TextStyle(color: _muted, fontSize: 13),
+                          style: TextStyle(color: colors.muted, fontSize: 13),
                         ),
                       ),
                     )
                   : Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 44, 10, 10),
+                      padding: const EdgeInsets.fromLTRB(10, 28, 10, 10),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                            child: Text(
+                              context.tr('Recent Projects'),
+                              style: TextStyle(
+                                color: colors.ink,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
                           for (final project in recent)
                             _recentItem(context, project),
                         ],
@@ -319,12 +320,13 @@ class ProjectLauncher extends StatelessWidget {
   Widget _panes() => LayoutBuilder(
     builder: (context, size) {
       final narrow = size.maxWidth < 580;
+      final colors = GlassPalette.of(context);
       final primary = ColoredBox(
         color: acrylic
-            ? const Color(0xff1b1d20).withValues(
+            ? colors.surface.withValues(
                 alpha: AppearancePreferences.of(context).panelOpacity / 100,
               )
-            : const Color(0xff1b1d20),
+            : colors.surface,
         child: _DragBackground(
           child: Center(child: _identityAndActions(context, narrow: narrow)),
         ),
@@ -369,7 +371,7 @@ class ProjectLauncher extends StatelessWidget {
   );
 
   Widget _errorBanner(BuildContext context, String message) => ColoredBox(
-    color: const Color(0xff342432),
+    color: Theme.of(context).colorScheme.errorContainer,
     child: SizedBox(
       width: double.infinity,
       child: Padding(
@@ -381,7 +383,9 @@ class ProjectLauncher extends StatelessWidget {
             child: SingleChildScrollView(
               child: Text(
                 context.message(message),
-                style: const TextStyle(color: _ink),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onErrorContainer,
+                ),
               ),
             ),
           ),

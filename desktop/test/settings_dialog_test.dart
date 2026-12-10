@@ -8,7 +8,6 @@ import 'package:pomecode_desktop/build_console.dart';
 import 'package:pomecode_desktop/desktop_window.dart';
 import 'package:pomecode_desktop/main.dart';
 import 'package:pomecode_desktop/recent_projects.dart';
-import 'package:pomecode_desktop/scheme_picker.dart';
 import 'package:pomecode_desktop/settings_view.dart';
 
 import 'launcher_test_support.dart';
@@ -163,10 +162,12 @@ void main() {
       );
       await tester.pumpAndSettle();
       await pressLauncherButton(tester);
-      await tester.tap(find.byTooltip('Settings'));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.comma);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await tester.pumpAndSettle();
-      expect(find.text('Workspace'), findsOneWidget);
-      expect(find.text('Workspace').hitTestable(), findsNothing);
+      expect(find.text('my-project'), findsOneWidget);
+      expect(find.text('my-project').hitTestable(), findsNothing);
       expect(
         tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
         isFalse,
@@ -214,11 +215,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SettingsView), findsNothing);
       expect(find.text('my-project'), findsOneWidget);
-      expect(
-        tester.widget<SchemePicker>(find.byType(SchemePicker)).selected,
-        'App',
-      );
-      await tester.tap(find.byTooltip('Cài đặt dự án'));
+      expect(find.text('App · Tự động'), findsOneWidget);
+      await tester.tap(find.byTooltip('Tác vụ workspace'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(SubmenuButton, 'Tệp'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cài đặt dự án'));
       await tester.pumpAndSettle();
       expect(find.text('Scheme dùng chung'), findsOneWidget);
     },

@@ -56,6 +56,8 @@ class GlassPalette {
       onAccent = Colors.white,
       ink = const Color(0xff332630),
       muted = const Color(0xff695862),
+      toolbar = const Color(0xfff6f6f6),
+      panelSolid = const Color(0xffededed),
       surface = const Color(0xfffff9f6),
       panel = const Color(0xbafffaf7),
       border = const Color(0xe8ffffff),
@@ -73,6 +75,8 @@ class GlassPalette {
       onAccent = const Color(0xff202020),
       ink = const Color(0xfff0efed),
       muted = const Color(0xffaaa9a6),
+      toolbar = const Color(0xff242424),
+      panelSolid = const Color(0xff202020),
       surface = const Color(0xff191919),
       panel = const Color(0xcd202020),
       border = const Color(0x29ffffff),
@@ -85,14 +89,62 @@ class GlassPalette {
       glow = const Color(0xff252525),
       haze = const Color(0xff202020);
 
+  const GlassPalette.midnight()
+    : accent = const Color(0xffeeeef0),
+      onAccent = const Color(0xff181819),
+      ink = const Color(0xffeeeff1),
+      muted = const Color(0xffa5a5aa),
+      toolbar = const Color(0xff0f0f10),
+      panelSolid = const Color(0xff1c1c1e),
+      surface = const Color(0xff151516),
+      panel = const Color(0xff151516),
+      border = const Color(0xff303033),
+      hairline = const Color(0xff2a2a2c),
+      field = const Color(0xff202022),
+      well = const Color(0xff28282b),
+      success = const Color(0xff74d4be),
+      shadow = Colors.black,
+      backdrop = const Color(0xff0f0f10),
+      glow = const Color(0xff0f0f10),
+      haze = const Color(0xff0f0f10);
+
   static GlassPalette of(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-      ? const GlassPalette.dark()
-      : const GlassPalette.light();
+      Theme.of(context).extension<_WorkspacePalette>()?.colors ??
+      (Theme.of(context).brightness == Brightness.dark
+          ? const GlassPalette.dark()
+          : const GlassPalette.light());
 
   final Color accent, onAccent, ink, muted, surface, panel, border, hairline;
   final Color field, well, success, shadow;
   final Color backdrop, glow, haze;
+  final Color toolbar, panelSolid;
+}
+
+class _WorkspacePalette extends ThemeExtension<_WorkspacePalette> {
+  const _WorkspacePalette(this.colors);
+
+  final GlassPalette colors;
+
+  @override
+  _WorkspacePalette copyWith() => this;
+
+  @override
+  _WorkspacePalette lerp(_WorkspacePalette? other, double t) => this;
+}
+
+class PomeMark extends StatelessWidget {
+  const PomeMark({super.key, required this.size});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Image.asset(
+    'assets/launcher-icon.png',
+    width: size,
+    height: size,
+    semanticLabel: 'PomeCode',
+    filterQuality: FilterQuality.medium,
+  );
 }
 
 /// The tint sits over the system material. Opaque paint provides the same
@@ -131,7 +183,7 @@ class WorkspaceBackdrop extends StatelessWidget {
             border: Border.all(color: const Color(0x28ffffff), width: 1),
           ),
           child: ColoredBox(
-            color: const Color(0xff202124).withValues(
+            color: colors.toolbar.withValues(
               alpha: glass && acrylic ? 1 - prefs.transparency / 100 : 1,
             ),
             child: BackdropGroup(child: child),
@@ -176,11 +228,13 @@ const sectionTitle = TextStyle(
   letterSpacing: -0.15,
 );
 
-ThemeData workspaceTheme(Brightness brightness) {
+ThemeData workspaceTheme(Brightness brightness, {bool midnight = false}) {
   final dark = brightness == Brightness.dark;
-  final colors = brightness == Brightness.dark
-      ? const GlassPalette.dark()
-      : const GlassPalette.light();
+  final colors = !dark
+      ? const GlassPalette.light()
+      : midnight
+      ? const GlassPalette.midnight()
+      : const GlassPalette.dark();
   final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(10));
   final fieldBorder = OutlineInputBorder(
     borderRadius: BorderRadius.circular(10),
@@ -200,8 +254,11 @@ ThemeData workspaceTheme(Brightness brightness) {
           surface: colors.surface,
           onSurface: colors.ink,
           onSurfaceVariant: colors.muted,
+          error: midnight ? const Color(0xffe47f85) : null,
         ),
+    extensions: [if (midnight) _WorkspacePalette(colors)],
     scaffoldBackgroundColor: colors.backdrop,
+    focusColor: colors.accent.withValues(alpha: 0.22),
     fontFamily: 'Segoe UI',
     fontFamilyFallback: const ['Arial'],
     dividerTheme: DividerThemeData(color: colors.hairline, thickness: 1),

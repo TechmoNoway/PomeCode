@@ -54,3 +54,17 @@ Future<String> resolveProjectPath(
   }
   return resolved;
 }
+
+bool skipProjectDirectory(String name, String path) {
+  return const {
+        '.dart_tool',
+        '.git',
+        '.symlinks',
+        'deriveddata',
+        'node_modules',
+        'pods',
+        'xcuserdata',
+      }.contains(name.toLowerCase()) ||
+      path.toLowerCase() == 'build' ||
+      name.startsWith('.pome-save-');
+}

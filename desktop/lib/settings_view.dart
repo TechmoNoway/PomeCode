@@ -38,7 +38,7 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   Widget _navigation(bool compact, GlassPalette colors) => ColoredBox(
-    color: colors.well,
+    color: colors.panelSolid,
     child: Padding(
       padding: EdgeInsets.all(compact ? 9 : 15),
       child: Column(
@@ -49,7 +49,7 @@ class _SettingsViewState extends State<SettingsView> {
               padding: const EdgeInsets.fromLTRB(10, 10, 6, 16),
               child: Row(
                 children: [
-                  Icon(Icons.tune_rounded, size: 18, color: colors.muted),
+                  const PomeMark(size: 20),
                   const SizedBox(width: 9),
                   Expanded(
                     child: Text(context.tr('Settings'), style: sectionTitle),
@@ -104,7 +104,7 @@ class _SettingsViewState extends State<SettingsView> {
                           Expanded(
                             child: Text(
                               context.tr(label),
-                              maxLines: 1,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),

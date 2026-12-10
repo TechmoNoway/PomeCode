@@ -164,6 +164,12 @@ fi
 trap '/bin/rmdir -- "$lock"; /bin/rm -rf -- "$work"' EXIT
 printf 'POME_STAGE install\n'
 /usr/bin/xcrun simctl install "$device" "$app"
+if [ "$action" = debug ]; then
+    # LLDB needs the object files in DerivedData for the life of the session.
+    printf '%s\n%s\n' "$work" "$bundle_id" >&3
+    trap '/bin/rmdir -- "$lock"' EXIT
+    exit 0
+fi
 printf 'POME_STAGE launch\n'
 /usr/bin/xcrun simctl launch --terminate-running-process "$device" "$bundle_id"
 printf '%s\n' "$bundle_id" >&3

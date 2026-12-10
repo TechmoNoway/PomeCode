@@ -30,6 +30,21 @@ func (app cli) build(ctx context.Context, action string, args []string) error {
 	flutter := flags.Bool("flutter", false, "build a Flutter iOS app using Flutter in macOS")
 	flavor := flags.String("flavor", "", "Flutter iOS flavor, when using --flutter")
 	bootTimeout := flags.Duration("boot-timeout", 8*time.Minute, "maximum time to wait for the iPhone Simulator")
+	var breakpoints []debugPoint
+	if action == "debug" {
+		flags.Func("breakpoint", "project-relative source path and line (file:line, repeatable)", func(value string) error {
+			index := strings.LastIndexByte(value, ':')
+			if index <= 0 || !filepath.IsLocal(value[:index]) {
+				return errors.New("breakpoint must be a project-relative path and line")
+			}
+			line, err := strconv.Atoi(value[index+1:])
+			if err != nil || line < 1 {
+				return errors.New("breakpoint line must be a positive integer")
+			}
+			breakpoints = append(breakpoints, debugPoint{filepath.ToSlash(filepath.Clean(value[:index])), line})
+			return nil
+		})
+	}
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -111,6 +126,9 @@ func (app cli) build(ctx context.Context, action string, args []string) error {
 		strconv.FormatInt(int64(*bootTimeout/time.Second), 10), action, strconv.FormatBool(app.events), *flavor)
 	if err := errors.Join(err, log.flush()); err != nil {
 		return fmt.Errorf("%s on %s: %w (see guest log above)", guestStages[log.stage], chosen.Name, err)
+	}
+	if action == "debug" {
+		return app.debugSession(ctx, chosen.UDID, result.String(), breakpoints)
 	}
 	bundleID := strings.TrimSpace(result.String())
 	if bundleID == "" || strings.ContainsAny(bundleID, " \r\n\t") {

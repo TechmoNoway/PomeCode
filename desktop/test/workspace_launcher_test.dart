@@ -227,14 +227,14 @@ void _expectLauncher() {
   expect(find.text('Create New Project…'), findsOneWidget);
   expect(find.byType(ProjectEditor), findsNothing);
   expect(find.byType(BuildConsole), findsNothing);
-  expect(find.text('Build iOS'), findsNothing);
-  expect(find.text('Run on iPhone'), findsNothing);
+  expect(find.byTooltip('Build iOS'), findsNothing);
+  expect(find.byTooltip('Run on iPhone'), findsNothing);
 }
 
 void _expectWorkspace() {
   expect(find.byType(ProjectLauncher), findsNothing);
   expect(find.byType(ProjectEditor), findsOneWidget);
-  expect(find.byType(BuildConsole), findsOneWidget);
-  expect(find.text('Build iOS'), findsOneWidget);
-  expect(find.text('Run on iPhone'), findsOneWidget);
+  expect(find.byType(BuildConsole), findsNothing);
+  expect(find.byKey(const ValueKey('workspace-nav-Builds')), findsOneWidget);
+  expect(find.byKey(const ValueKey('workspace-nav-Devices')), findsOneWidget);
 }
