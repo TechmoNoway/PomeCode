@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Bundle,
-    [string]$InnoSetup
+    [string]$InnoSetup,
+    [ValidatePattern('\A[0-9A-Za-z][0-9A-Za-z.-]*\z')]
+    [string]$AppVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,9 +32,11 @@ $redist = Get-ChildItem -LiteralPath (Join-Path $vs 'VC/Redist/MSVC') -Directory
     } | Select-Object -First 1
 if (-not $redist) { throw 'Could not locate the x64 Visual C++ redistributable DLLs.' }
 
-$pubspec = Get-Content -LiteralPath (Join-Path $root 'desktop/pubspec.yaml') -Raw
-if ($pubspec -notmatch '(?m)^version:\s*(\d+\.\d+\.\d+)(?:\+\d+)?\s*$') { throw 'Could not read the app version from pubspec.yaml.' }
-$appVersion = $Matches[1]
+if (-not $AppVersion) {
+    $pubspec = Get-Content -LiteralPath (Join-Path $root 'desktop/pubspec.yaml') -Raw
+    if ($pubspec -notmatch '(?m)^version:\s*(\d+\.\d+\.\d+)(?:\+\d+)?\s*$') { throw 'Could not read the app version from pubspec.yaml.' }
+    $AppVersion = $Matches[1]
+}
 $output = Join-Path $root 'dist'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 & $InnoSetup "/DBundle=$bundlePath" "/DRedist=$($redist.FullName)" "/DAppVersion=$appVersion" "/O$output" (Join-Path $PSScriptRoot 'PomeCode.iss')

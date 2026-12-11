@@ -1,0 +1,64 @@
+name: Windows beta release
+
+on:
+  push:
+    tags:
+      - 'beta-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-beta-${{ github.ref }}
+
+jobs:
+  build:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+      - name: Build Windows x64 installer
+        shell: pwsh
+        run: |
+          $buildOptions = @{ Installer = $true }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -like 'beta-*') {
+            $buildOptions.InstallerVersion = $env:GITHUB_REF_NAME
+          }
+          ./build-desktop.ps1 @buildOptions
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-installer
+          path: dist/PomeCode-*-Windows-x64-Setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x64-installer
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          name: ${{ github.ref_name }}
+          prerelease: true
+          generate_release_notes: true
+          files: PomeCode-${{ github.ref_name }}-Windows-x64-Setup.exe
+          fail_on_unmatched_files: true
+          overwrite_files: false

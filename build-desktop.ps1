@@ -2,7 +2,8 @@
 param(
     [switch]$Installer,
     [switch]$NoPub,
-    [string]$InnoSetup
+    [string]$InnoSetup,
+    [string]$InstallerVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,7 +32,9 @@ try {
     }
     Get-Item -LiteralPath (Join-Path $bundle 'PomeCode.exe')
     if ($Installer) {
-        & (Join-Path $PSScriptRoot 'tools/windows-installer/build.ps1') -Bundle $bundle -InnoSetup $InnoSetup
+        $installerOptions = @{ Bundle = $bundle; InnoSetup = $InnoSetup }
+        if ($InstallerVersion) { $installerOptions.AppVersion = $InstallerVersion }
+        & (Join-Path $PSScriptRoot 'tools/windows-installer/build.ps1') @installerOptions
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 } finally {
