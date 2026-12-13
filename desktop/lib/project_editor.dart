@@ -239,6 +239,24 @@ class ProjectEditorController extends ChangeNotifier {
     _select(doc);
   }
 
+  String get cursorPosition {
+    final buffer = _selected?.buffer;
+    if (buffer == null) return '';
+    final offset = buffer.selection.extentOffset.clamp(0, buffer.text.length);
+    final prefix = buffer.text.substring(0, offset);
+    return 'Ln ${1 + '\n'.allMatches(prefix).length}   Col ${offset - prefix.lastIndexOf('\n')}';
+  }
+
+  void toggleCurrentBreakpoint() {
+    final doc = _selected;
+    if (doc == null || !doc.buffer.selection.isValid) return;
+    final prefix = doc.buffer.text.substring(
+      0,
+      doc.buffer.selection.extentOffset,
+    );
+    _toggleBreakpoint(doc.relative, 1 + '\n'.allMatches(prefix).length);
+  }
+
   String? get selectedPath => _selected?.relative;
 
   void focusSelected() {
@@ -332,6 +350,15 @@ class ProjectEditorController extends ChangeNotifier {
       }
       throw const ProjectEditorException('Could not open this file.');
     }
+  }
+
+  void _moveTab(_Document document, _Document target) {
+    final index = _documents.indexOf(target);
+    if (index == -1 || document == target || !_documents.remove(document)) {
+      return;
+    }
+    _documents.insert(index, document);
+    notifyListeners();
   }
 
   void _select(_Document document) {
@@ -573,9 +600,7 @@ class ProjectEditorTabs extends StatelessWidget {
         builder: (context, bounds) => Row(
           children: [
             ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: (bounds.maxWidth - 38).clamp(0.0, bounds.maxWidth),
-              ),
+              constraints: BoxConstraints(maxWidth: bounds.maxWidth),
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -600,7 +625,7 @@ class ProjectEditorTabs extends StatelessWidget {
 
   Widget _tab(BuildContext context, _Document document) {
     final swift = document.name.endsWith('.swift');
-    return EditorTitleTab(
+    final tab = EditorTitleTab(
       title: '${document.name}${document.dirty ? ' ●' : ''}',
       filePath: document.relative,
       icon: swift ? Icons.code_rounded : Icons.description_outlined,
@@ -618,6 +643,68 @@ class ProjectEditorTabs extends StatelessWidget {
       onClose: controller.isSaving
           ? null
           : () => _closeEditorTab(context, controller, document),
+    );
+    final colors = GlassPalette.of(context);
+    return DragTarget<_Document>(
+      onWillAcceptWithDetails: (d) => d.data != document,
+      onAcceptWithDetails: (d) => controller._moveTab(d.data, document),
+      builder: (context, candidates, _) => ColoredBox(
+        color: candidates.isEmpty
+            ? Colors.transparent
+            : colors.accent.withValues(alpha: .24),
+        child: Draggable<_Document>(
+          data: document,
+          axis: Axis.horizontal,
+          maxSimultaneousDrags: 1,
+          feedback: Material(
+            color: colors.toolbar,
+            elevation: 2,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              child: Text(
+                tab.title,
+                style: TextStyle(color: colors.ink, fontSize: 13),
+              ),
+            ),
+          ),
+          childWhenDragging: Opacity(opacity: .45, child: tab),
+          child: GestureDetector(
+            onSecondaryTapUp: (details) async {
+              final overlay =
+                  Overlay.of(context).context.findRenderObject()! as RenderBox;
+              final anchor = overlay.globalToLocal(details.globalPosition);
+              final action = await showMenu<String>(
+                context: context,
+                position: RelativeRect.fromRect(
+                  anchor & Size.zero,
+                  Offset.zero & overlay.size,
+                ),
+                items: [
+                  PopupMenuItem(
+                    value: 'copy',
+                    child: Text(context.tr('Copy relative path')),
+                  ),
+                  PopupMenuItem(
+                    value: 'close',
+                    enabled: tab.onClose != null,
+                    child: Text(tab.closeLabel),
+                  ),
+                ],
+              );
+              if (!context.mounted ||
+                  !controller._documents.contains(document)) {
+                return;
+              }
+              if (action == 'copy') {
+                await Clipboard.setData(ClipboardData(text: document.relative));
+              } else if (action == 'close' && !controller.isSaving) {
+                tab.onClose?.call();
+              }
+            },
+            child: tab,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -685,7 +772,7 @@ class _EditorTitleTabState extends State<EditorTitleTab> {
   @override
   Widget build(BuildContext context) {
     final colors = GlassPalette.of(context);
-    final base = widget.selected ? colors.well : Colors.transparent;
+    final base = widget.selected ? colors.selection : Colors.transparent;
     final background = _hovered
         ? Color.alphaBlend(colors.ink.withValues(alpha: .075), base)
         : base;
@@ -696,14 +783,14 @@ class _EditorTitleTabState extends State<EditorTitleTab> {
     );
 
     return Padding(
-      padding: const EdgeInsets.only(right: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 2),
       child: MouseRegion(
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: Material(
           color: background,
           animationDuration: motionDuration(context, 110),
-          borderRadius: BorderRadius.circular(7),
+          borderRadius: BorderRadius.circular(6),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -721,12 +808,14 @@ class _EditorTitleTabState extends State<EditorTitleTab> {
                     padding: const EdgeInsets.symmetric(horizontal: 9),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(7),
+                      borderRadius: BorderRadius.zero,
                     ),
                   ).copyWith(side: focusBorder),
                   icon: Icon(
                     widget.icon,
-                    color: widget.iconColor ?? colors.muted,
+                    color: widget.selected
+                        ? widget.iconColor ?? colors.ink
+                        : colors.muted,
                     size: 15,
                   ),
                   label: ConstrainedBox(
@@ -736,7 +825,7 @@ class _EditorTitleTabState extends State<EditorTitleTab> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 14,
+                        fontSize: 13,
                         fontWeight: widget.selected
                             ? FontWeight.w600
                             : FontWeight.w400,
@@ -801,6 +890,7 @@ class ProjectEditor extends StatefulWidget {
     required this.controller,
     this.saveEnabled = true,
     this.showTabs = true,
+    this.projectLabel,
     this.diagnostics,
     this.diagnosticsCapturedAt,
   });
@@ -808,6 +898,7 @@ class ProjectEditor extends StatefulWidget {
   final ProjectEditorController controller;
   final bool saveEnabled;
   final bool showTabs;
+  final String? projectLabel;
   final BuildLog? diagnostics;
   final DateTime? diagnosticsCapturedAt;
 
@@ -920,7 +1011,7 @@ class _ProjectEditorState extends State<ProjectEditor> {
       multiLine: true,
     );
     return SizedBox(
-      height: widget.showTabs ? 28 : 34,
+      height: widget.showTabs ? 28 : 31,
       child: Row(
         children: [
           const SizedBox(width: 8),
@@ -928,10 +1019,18 @@ class _ProjectEditorState extends State<ProjectEditor> {
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              document.relative.replaceAll('/', '  ›  '),
+              [
+                if (widget.projectLabel != null &&
+                    document.relative.split('/').first != widget.projectLabel)
+                  widget.projectLabel!,
+                ...document.relative.split('/'),
+              ].join('  ›  '),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12),
+              style: TextStyle(
+                fontSize: 12,
+                color: GlassPalette.of(context).muted,
+              ),
             ),
           ),
           PopupMenuButton<int>(
@@ -961,12 +1060,6 @@ class _ProjectEditorState extends State<ProjectEditor> {
     );
   }
 
-  String _cursorPosition(TextEditingController buffer) {
-    final offset = buffer.selection.extentOffset.clamp(0, buffer.text.length);
-    final prefix = buffer.text.substring(0, offset);
-    return 'Ln ${1 + '\n'.allMatches(prefix).length}   Col ${offset - prefix.lastIndexOf('\n')}';
-  }
-
   Widget _editingArea(_Document document, GlassPalette colors) {
     _revealSelection(document);
     final capturedAt = widget.diagnosticsCapturedAt;
@@ -989,6 +1082,8 @@ class _ProjectEditorState extends State<ProjectEditor> {
     );
     return CallbackShortcuts(
       bindings: {
+        const SingleActivator(LogicalKeyboardKey.f9):
+            widget.controller.toggleCurrentBreakpoint,
         const SingleActivator(LogicalKeyboardKey.f12): () async {
           if (!await widget.controller.jumpToDefinition() && mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -1008,7 +1103,6 @@ class _ProjectEditorState extends State<ProjectEditor> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _jumpBar(document),
-          Divider(height: 1, color: colors.hairline),
           Expanded(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(0, 6, 6, 0),
@@ -1032,29 +1126,38 @@ class _ProjectEditorState extends State<ProjectEditor> {
                     ),
                   ),
                   Expanded(
-                    child: Scrollbar(
-                      controller: _scroll,
-                      child: TextField(
-                        controller: document.buffer,
-                        focusNode: _focus,
-                        scrollController: _scroll,
-                        decoration: null,
-                        style: TextStyle(
-                          color: colors.ink,
-                          fontFamily: 'Consolas',
-                          fontSize: 14,
-                          height: 1.55,
+                    child: CustomPaint(
+                      painter: CurrentLineHighlight(
+                        numbers.editable,
+                        document.buffer.selection,
+                        _scroll,
+                        colors.ink.withValues(alpha: .04),
+                      ),
+                      child: Scrollbar(
+                        controller: _scroll,
+                        child: TextField(
+                          controller: document.buffer,
+                          focusNode: _focus,
+                          scrollController: _scroll,
+                          decoration: null,
+                          style: TextStyle(
+                            color: colors.ink,
+                            fontFamily: 'Cascadia Mono',
+                            fontFamilyFallback: const ['Consolas', 'monospace'],
+                            fontSize: 14,
+                            height: 23 / 14,
+                          ),
+                          cursorColor: colors.accent,
+                          maxLines: null,
+                          expands: true,
+                          readOnly: widget.controller.isSaving,
+                          keyboardType: TextInputType.multiline,
+                          textInputAction: TextInputAction.newline,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          smartDashesType: SmartDashesType.disabled,
+                          smartQuotesType: SmartQuotesType.disabled,
                         ),
-                        cursorColor: colors.accent,
-                        maxLines: null,
-                        expands: true,
-                        readOnly: widget.controller.isSaving,
-                        keyboardType: TextInputType.multiline,
-                        textInputAction: TextInputAction.newline,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        smartDashesType: SmartDashesType.disabled,
-                        smartQuotesType: SmartQuotesType.disabled,
                       ),
                     ),
                   ),
@@ -1062,15 +1165,16 @@ class _ProjectEditorState extends State<ProjectEditor> {
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
-            child: Text(
-              _cursorPosition(document.buffer),
-              textAlign: TextAlign.right,
-              style: TextStyle(color: colors.muted, fontSize: 11),
-              overflow: TextOverflow.ellipsis,
+          if (widget.showTabs)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+              child: Text(
+                widget.controller.cursorPosition,
+                textAlign: TextAlign.right,
+                style: TextStyle(color: colors.muted, fontSize: 11),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          ),
         ],
       ),
     );

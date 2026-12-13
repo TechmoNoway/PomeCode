@@ -10,7 +10,9 @@ import 'macos_connection.dart';
 enum _Section { appearance, language, connection }
 
 class SettingsView extends StatefulWidget {
-  const SettingsView({super.key, required this.save});
+  const SettingsView({super.key, required this.save, this.connection = false});
+
+  final bool connection;
 
   final Future<void> Function(String method, String value) save;
 
@@ -19,7 +21,9 @@ class SettingsView extends StatefulWidget {
 }
 
 class _SettingsViewState extends State<SettingsView> {
-  _Section _section = _Section.appearance;
+  late _Section _section = widget.connection
+      ? _Section.connection
+      : _Section.appearance;
   bool _saving = false;
   bool _saveFailed = false;
 
@@ -293,6 +297,24 @@ class _SettingsViewState extends State<SettingsView> {
             ],
           );
         },
+      ),
+      const Divider(height: 24),
+      CheckboxListTile(
+        key: const ValueKey('windows-controls'),
+        contentPadding: EdgeInsets.zero,
+        controlAffinity: ListTileControlAffinity.trailing,
+        title: Text(context.tr('Windows-style controls'), style: sectionTitle),
+        subtitle: Text(
+          context.tr('Replace the three colored buttons in the workspace.'),
+          style: TextStyle(color: colors.muted),
+        ),
+        value: AppearancePreferences.of(context).windowsControls,
+        onChanged: _saving
+            ? null
+            : (value) => _save(
+                'setWindowControls',
+                value == true ? 'windows' : 'lights',
+              ),
       ),
     ],
   );

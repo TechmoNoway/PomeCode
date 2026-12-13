@@ -27,6 +27,11 @@ class FlutterWindow : public Win32Window {
  private:
   void SendWindowEvent(const char* event, flutter::EncodableValue value);
 
+  bool SetFullscreen(bool enabled);
+  void SyncCaptionButtons();
+  bool fullscreen_ = false;
+  WINDOWPLACEMENT saved_placement_{};
+  LONG_PTR saved_style_ = 0;
   bool maximized_ = false;
   bool maximize_hovered_ = false;
   const bool simulator_window_;

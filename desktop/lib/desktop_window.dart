@@ -28,8 +28,10 @@ class DesktopWindow extends StatefulWidget {
   final bool workspace;
   final Widget child;
 
-  static void showSettings(BuildContext context) =>
-      context.findAncestorStateOfType<_DesktopWindowState>()?._toggleSettings();
+  static void showSettings(BuildContext context, {bool connection = false}) =>
+      context.findAncestorStateOfType<_DesktopWindowState>()?._toggleSettings(
+        connection: connection,
+      );
 
   static bool acrylicOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_DesktopAcrylic>()?.enabled ??
@@ -90,7 +92,7 @@ class _DesktopWindowState extends State<DesktopWindow> {
     }
   }
 
-  Future<void> _toggleSettings() async {
+  Future<void> _toggleSettings({bool connection = false}) async {
     final navigator = widget.navigator.currentState!;
     final open = _settings;
     if (open != null) {
@@ -114,6 +116,7 @@ class _DesktopWindowState extends State<DesktopWindow> {
         );
       },
       pageBuilder: (context, animation, secondaryAnimation) => SettingsView(
+        connection: connection,
         save: (method, value) =>
             windowChannel.invokeMethod<void>(method, value),
       ),
@@ -229,54 +232,182 @@ class WorkspaceWindowControls extends StatelessWidget {
     super.key,
     required this.maximized,
     required this.maximizeHovered,
+    required this.onClose,
+    required this.fullscreen,
+    required this.onFullscreen,
   });
+  final VoidCallback? onClose;
+  final bool fullscreen;
+  final VoidCallback onFullscreen;
 
   final bool maximized;
   final bool maximizeHovered;
 
   @override
   Widget build(BuildContext context) {
-    final buttons = [
-      ('Close', Icons.close_rounded, const Color(0xfffa615b), 'close'),
-      (
-        maximized ? 'Restore' : 'Maximize',
-        maximized ? Icons.filter_none_rounded : Icons.crop_square_rounded,
-        const Color(0xfff7c451),
-        'toggleMaximize',
-      ),
-      ('Minimize', Icons.remove_rounded, const Color(0xff39c763), 'minimize'),
-    ];
-    // Match the leading inset and slot width in CaptionHitTest.
-    return Padding(
-      padding: const EdgeInsets.only(left: 10),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final (label, icon, color, method) in buttons)
-            IconButton(
+    final colors = GlassPalette.of(context);
+    if (!AppearancePreferences.of(context).windowsControls) {
+      return _WindowLights(
+        onClose: onClose,
+        fullscreen: fullscreen,
+        onFullscreen: onFullscreen,
+      );
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (label, icon, method) in [
+          ('Minimize', Icons.remove, 'minimize'),
+          (
+            maximized ? 'Restore' : 'Maximize',
+            maximized ? Icons.filter_none : Icons.crop_square,
+            'toggleMaximize',
+          ),
+          ('Close', Icons.close, 'close'),
+        ])
+          SizedBox(
+            width: _DesktopWindowState._buttonWidth,
+            height: _DesktopWindowState._height,
+            child: IconButton(
               tooltip: context.tr(label),
-              style: ButtonStyle(
-                fixedSize: const WidgetStatePropertyAll(Size(22, 28)),
-                minimumSize: const WidgetStatePropertyAll(Size.zero),
-                padding: const WidgetStatePropertyAll(EdgeInsets.zero),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                foregroundColor: WidgetStateProperty.resolveWith((states) {
-                  return states.contains(WidgetState.hovered) ||
-                          states.contains(WidgetState.focused) ||
-                          (method == 'toggleMaximize' && maximizeHovered)
-                      ? const Color(0xff191919)
-                      : Colors.transparent;
-                }),
-              ),
-              onPressed: () => windowChannel.invokeMethod<void>(method),
-              icon: Container(
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-                child: Icon(icon, size: 9),
-              ),
+              style:
+                  IconButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    shape: const RoundedRectangleBorder(),
+                    backgroundColor:
+                        maximizeHovered && method == 'toggleMaximize'
+                        ? colors.well
+                        : null,
+                  ).copyWith(
+                    overlayColor: WidgetStateProperty.resolveWith(
+                      (states) =>
+                          states.any(
+                            {
+                              WidgetState.hovered,
+                              WidgetState.focused,
+                              WidgetState.pressed,
+                            }.contains,
+                          )
+                          ? method == 'close'
+                                ? const Color(0xffc42b1c)
+                                : colors.well
+                          : null,
+                    ),
+                    foregroundColor: WidgetStateProperty.resolveWith(
+                      (states) =>
+                          method == 'close' &&
+                              (states.contains(WidgetState.hovered) ||
+                                  states.contains(WidgetState.focused))
+                          ? Colors.white
+                          : colors.ink,
+                    ),
+                  ),
+              onPressed: method == 'close'
+                  ? onClose
+                  : () => windowChannel.invokeMethod<void>(method),
+              icon: Icon(icon, size: method == 'toggleMaximize' ? 15 : 17),
             ),
-        ],
+          ),
+      ],
+    );
+  }
+}
+
+class _WindowLights extends StatefulWidget {
+  const _WindowLights({
+    required this.onClose,
+    required this.fullscreen,
+    required this.onFullscreen,
+  });
+  final VoidCallback? onClose;
+  final bool fullscreen;
+  final VoidCallback onFullscreen;
+
+  @override
+  State<_WindowLights> createState() => _WindowLightsState();
+}
+
+class _WindowLightsState extends State<_WindowLights> {
+  bool hovered = false, focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final reveal = hovered || focused || MediaQuery.highContrastOf(context);
+    return Focus(
+      canRequestFocus: false,
+      onFocusChange: (value) => setState(() => focused = value),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => hovered = true),
+        onExit: (_) => setState(() => hovered = false),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (label, color, icon, action)
+                in <(String, Color, IconData, VoidCallback?)>[
+                  (
+                    'Close workspace',
+                    const Color(0xffff6059),
+                    Icons.close,
+                    widget.onClose,
+                  ),
+                  (
+                    widget.fullscreen
+                        ? 'Exit full screen'
+                        : 'Enter full screen',
+                    const Color(0xff2acb54),
+                    widget.fullscreen
+                        ? Icons.close_fullscreen
+                        : Icons.open_in_full,
+                    widget.onFullscreen,
+                  ),
+                  (
+                    'Minimize',
+                    const Color(0xffffbd44),
+                    Icons.remove,
+                    () => windowChannel.invokeMethod<void>('minimize'),
+                  ),
+                ])
+              SizedBox(
+                width: 24,
+                height: 32,
+                child: IconButton(
+                  key: ValueKey('caption-$label'),
+                  tooltip: context.tr(label),
+                  onPressed: action,
+                  style: IconButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    overlayColor: Colors.transparent,
+                  ),
+                  icon: SizedBox.square(
+                    dimension: 12,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: action == null
+                            ? color.withValues(alpha: .35)
+                            : color,
+                        border: Border.all(
+                          color: const Color(0x22000000),
+                          width: .5,
+                        ),
+                      ),
+                      child: AnimatedOpacity(
+                        duration: motionDuration(context, 80),
+                        opacity: reveal ? 1 : 0,
+                        child: Icon(
+                          icon,
+                          size: 10,
+                          color: const Color(0xc0111011),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

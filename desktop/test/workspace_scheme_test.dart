@@ -60,10 +60,34 @@ void main() {
       tester.widget<ProjectTree>(find.byType(ProjectTree)).root,
       directory.resolveSymbolicLinksSync(),
     );
-    final summary = find.text('Choose a scheme · Automatic');
+    final summary = find.text('Choose a scheme');
     expect(Theme.of(tester.element(summary)).brightness, Brightness.dark);
     expect(find.byType(BuildConsole), findsNothing);
     expect(tester.getRect(find.byTooltip('Show bottom panel')).right, 1332);
+
+    final schemeButton = find.byKey(const ValueKey('studio-scheme'));
+    final deviceButton = find.byKey(const ValueKey('studio-device'));
+    expect(
+      tester.getCenter(schemeButton).dy,
+      tester.getCenter(deviceButton).dy,
+    );
+    expect(
+      tester.getCenter(deviceButton).dx,
+      lessThan(tester.getCenter(find.byKey(const ValueKey('studio-run'))).dx),
+    );
+    await tester.tap(schemeButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('App Dev'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: schemeButton, matching: find.text('App Dev')),
+      findsOneWidget,
+    );
+    await tester.tap(deviceButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Refresh devices'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
 
     final devices = find.byKey(const ValueKey('workspace-nav-Devices'));
     final tabs = find.byType(ProjectEditorTabs);
@@ -73,14 +97,20 @@ void main() {
       find.descendant(of: tabs, matching: find.text('Devices')),
       findsOneWidget,
     );
-    expect(find.text('App Dev'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'App Dev'), findsOneWidget);
     expect(find.text('Simulator'), findsOneWidget);
     expect(find.text('Flutter default'), findsNothing);
     await tester.tap(find.widgetWithText(ListTile, 'App QA'));
     await tester.pumpAndSettle();
 
-    expect(find.text('App QA'), findsOneWidget);
-    expect(find.text('App QA · Automatic'), findsOneWidget);
+    expect(
+      find.descendant(of: schemeButton, matching: find.text('App QA')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: deviceButton, matching: find.text('Automatic')),
+      findsOneWidget,
+    );
     expect(
       tester.widget<ListTile>(find.widgetWithText(ListTile, 'App QA')).selected,
       isTrue,
@@ -88,17 +118,16 @@ void main() {
     expect(find.byTooltip('Run on iPhone'), findsOneWidget);
 
     expect(find.text('No build yet'), findsOneWidget);
-    expect(find.byType(MenuBar), findsNothing);
+    final projectSettings = find.byKey(const ValueKey('menu-project-settings'));
+    expect(projectSettings, findsNothing);
+    expect(find.byIcon(Icons.menu_rounded), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.f10);
     await tester.pumpAndSettle();
-    expect(find.byType(MenuBar), findsOneWidget);
-    expect(find.text('Project settings'), findsOneWidget);
+    expect(projectSettings, findsOneWidget);
+    expect(find.text('Open Project…'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
-    expect(find.text('Project settings'), findsNothing);
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
-    expect(find.byType(MenuBar), findsNothing);
+    expect(projectSettings, findsNothing);
 
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
@@ -113,7 +142,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Workspace actions'));
     await tester.pumpAndSettle();
-    expect(find.byType(MenuBar), findsOneWidget);
+    expect(projectSettings, findsOneWidget);
     await tester.tap(find.byTooltip('Workspace actions'));
     tester.view.physicalSize = const Size(380, 420);
     await tester.pumpAndSettle();
@@ -136,14 +165,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(BuildConsole).hitTestable(), findsOneWidget);
 
-    final navRows = [
-      for (final label in ['Search', 'Files', 'Builds', 'Devices'])
-        tester.getRect(find.byKey(ValueKey('workspace-nav-$label'))),
-    ];
-    for (var i = 0; i < navRows.length; i++) {
-      expect(navRows[i].height, greaterThanOrEqualTo(28));
-      if (i > 0) expect(navRows[i].top - navRows[i - 1].bottom, 4);
-    }
+    final files = find.byKey(const ValueKey('workspace-nav-Files'));
+    final searchButton = find.byKey(const ValueKey('workspace-nav-Search'));
+    expect(tester.getCenter(files).dy, tester.getCenter(searchButton).dy);
+    expect(tester.getSize(files).height, greaterThanOrEqualTo(28));
+    expect(
+      tester.getTopLeft(devices).dy,
+      greaterThan(tester.getBottomLeft(files).dy),
+    );
     final status = find.byKey(const ValueKey('workspace-status-bar'));
     expect(tester.getBottomLeft(status), const Offset(0, 420));
     expect(tester.getSize(status).width, 380);

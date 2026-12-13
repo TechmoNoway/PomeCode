@@ -15,12 +15,14 @@ class ProjectTree extends StatefulWidget {
     required this.selected,
     required this.onOpen,
     this.compact = false,
+    this.filterFocus,
   });
 
   final String? root;
   final String? selected;
   final ValueChanged<String> onOpen;
   final bool compact;
+  final FocusNode? filterFocus;
 
   @override
   State<ProjectTree> createState() => _ProjectTreeState();
@@ -42,6 +44,7 @@ class _ProjectTreeState extends State<ProjectTree> {
   List<_Entry> _matches = [];
   Timer? _filterTimer;
   int _filterRequest = 0;
+  bool _openWhenReady = false;
 
   @override
   void dispose() {
@@ -52,6 +55,7 @@ class _ProjectTreeState extends State<ProjectTree> {
   }
 
   void _filterChanged(String text) {
+    _openWhenReady = false;
     final request = ++_filterRequest;
     _filterTimer?.cancel();
     setState(() => _matches = []);
@@ -91,6 +95,12 @@ class _ProjectTreeState extends State<ProjectTree> {
               _matches = matches
                 ..sort((a, b) => a.relative.compareTo(b.relative)),
         );
+        if (_openWhenReady &&
+            widget.filterFocus?.hasFocus == true &&
+            _matches.isNotEmpty) {
+          widget.onOpen(_matches.first.relative);
+        }
+        _openWhenReady = false;
       }
     });
   }
@@ -315,7 +325,9 @@ class _ProjectTreeState extends State<ProjectTree> {
           }
         },
         child: Material(
-          color: selected ? colors.well : Colors.transparent,
+          borderRadius: BorderRadius.circular(5),
+          clipBehavior: Clip.antiAlias,
+          color: selected ? colors.selection : Colors.transparent,
           child: InkWell(
             onTap: entry.directory
                 ? () => _toggle(entry.relative)
@@ -334,9 +346,13 @@ class _ProjectTreeState extends State<ProjectTree> {
                     const SizedBox(width: 16),
                   Icon(
                     entry.directory
-                        ? Icons.folder_rounded
+                        ? Icons.folder_outlined
+                        : entry.name.endsWith('.swift')
+                        ? Icons.code
                         : Icons.description_outlined,
-                    color: selected ? colors.accent : colors.muted,
+                    color: selected && entry.name.endsWith('.swift')
+                        ? colors.accent
+                        : colors.muted,
                     size: 16,
                   ),
                   SizedBox(width: widget.compact ? 4 : 6),
@@ -349,7 +365,15 @@ class _ProjectTreeState extends State<ProjectTree> {
                         entry.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: colors.ink, fontSize: 14),
+                        style: TextStyle(
+                          color: selected || entry.directory
+                              ? colors.ink
+                              : colors.muted,
+                          fontSize: 13,
+                          fontWeight: selected
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
                       ),
                     ),
                   ),
@@ -395,6 +419,44 @@ class _ProjectTreeState extends State<ProjectTree> {
             ),
           ),
         if (!widget.compact) Divider(height: 1, color: colors.hairline),
+        if (widget.compact &&
+            widget.root != null &&
+            !rows.any(
+              (row) =>
+                  row.depth == 0 &&
+                  row.entry?.directory == true &&
+                  row.entry!.name ==
+                      widget.root!.split(Platform.pathSeparator).last,
+            ))
+          Tooltip(
+            message: widget.root!,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.folder_open_outlined,
+                    size: 15,
+                    color: colors.muted,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      widget.root!.split(Platform.pathSeparator).last,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: colors.ink,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
         Expanded(
           child: _root == null
               ? Padding(
@@ -407,10 +469,10 @@ class _ProjectTreeState extends State<ProjectTree> {
               : ListView.builder(
                   padding: EdgeInsets.symmetric(
                     vertical: 4,
-                    horizontal: widget.compact ? 2 : 0,
+                    horizontal: widget.compact ? 7 : 0,
                   ),
                   itemCount: rows.length,
-                  itemExtent: 24,
+                  itemExtent: 28,
                   itemBuilder: (context, index) => _row(rows[index], colors),
                 ),
         ),
@@ -436,7 +498,15 @@ class _ProjectTreeState extends State<ProjectTree> {
               Expanded(
                 child: TextField(
                   controller: _filter,
+                  focusNode: widget.filterFocus,
                   onChanged: _filterChanged,
+                  onEditingComplete: () {
+                    if (_matches.isNotEmpty) {
+                      widget.onOpen(_matches.first.relative);
+                    } else {
+                      _openWhenReady = true;
+                    }
+                  },
                   style: const TextStyle(fontSize: 12),
                   decoration: InputDecoration(
                     isDense: true,

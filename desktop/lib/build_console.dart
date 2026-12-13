@@ -13,13 +13,13 @@ class BuildConsole extends StatefulWidget {
   const BuildConsole({
     super.key,
     required this.log,
-    required this.heading,
+    this.heading,
     this.summary,
     this.onOpenLocation,
   });
 
   final BuildLog log;
-  final Widget heading;
+  final Widget? heading;
   final Widget? summary;
   final ValueChanged<BuildLogEntry>? onOpenLocation;
 
@@ -148,6 +148,7 @@ class _BuildConsoleState extends State<BuildConsole> {
           child: DropdownButton<T>(
             value: value,
             isDense: true,
+            style: TextStyle(color: GlassPalette.of(context).ink, fontSize: 12),
             isExpanded: true,
             hint: Text(context.tr(all), overflow: TextOverflow.ellipsis),
             items: [
@@ -262,7 +263,7 @@ class _BuildConsoleState extends State<BuildConsole> {
         child: ListView.builder(
           key: ValueKey(widget.log.session),
           controller: _scroll,
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
           itemCount: _visible.length,
           itemBuilder: (_, index) => _line(_visible[index], dark),
         ),
@@ -270,11 +271,33 @@ class _BuildConsoleState extends State<BuildConsole> {
     );
   }
 
+  Widget _filters() => Row(
+    children: [
+      _filterMenu<BuildLogSource>(
+        label: 'Filter log source',
+        all: 'All sources',
+        value: _source,
+        items: BuildLogSource.values,
+        itemLabel: (source) => source.label,
+        onChanged: (source) => _filter(source: source, severity: _severity),
+      ),
+      const SizedBox(width: 16),
+      _filterMenu<BuildLogSeverity>(
+        label: 'Filter log severity',
+        all: 'All levels',
+        value: _severity,
+        items: BuildLogSeverity.values,
+        itemLabel: (severity) => severity.label,
+        onChanged: (severity) => _filter(source: _source, severity: severity),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return Material(
-      color: GlassPalette.of(context).panelSolid,
+      color: GlassPalette.of(context).surface,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -282,7 +305,12 @@ class _BuildConsoleState extends State<BuildConsole> {
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Row(
               children: [
-                Expanded(child: widget.heading),
+                if (widget.heading != null)
+                  Expanded(child: widget.heading!)
+                else if (!widget.log.isEmpty)
+                  Expanded(child: _filters())
+                else
+                  const Spacer(),
                 IconButton(
                   tooltip: context.tr('Copy full build log'),
                   onPressed: widget.log.isEmpty
@@ -301,32 +329,10 @@ class _BuildConsoleState extends State<BuildConsole> {
             ),
           ),
           ?widget.summary,
-          if (!widget.log.isEmpty)
+          if (widget.heading != null && !widget.log.isEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 0, 8, 2),
-              child: Row(
-                children: [
-                  _filterMenu<BuildLogSource>(
-                    label: 'Filter log source',
-                    all: 'All sources',
-                    value: _source,
-                    items: BuildLogSource.values,
-                    itemLabel: (source) => source.label,
-                    onChanged: (source) =>
-                        _filter(source: source, severity: _severity),
-                  ),
-                  const SizedBox(width: 16),
-                  _filterMenu<BuildLogSeverity>(
-                    label: 'Filter log severity',
-                    all: 'All levels',
-                    value: _severity,
-                    items: BuildLogSeverity.values,
-                    itemLabel: (severity) => severity.label,
-                    onChanged: (severity) =>
-                        _filter(source: _source, severity: severity),
-                  ),
-                ],
-              ),
+              child: _filters(),
             ),
           Expanded(
             child: Padding(
@@ -334,9 +340,7 @@ class _BuildConsoleState extends State<BuildConsole> {
               child: ClipRRect(
                 borderRadius: BorderRadius.zero,
                 child: ColoredBox(
-                  color: dark
-                      ? const Color(0xff181818)
-                      : const Color(0xfffafafa),
+                  color: GlassPalette.of(context).surface,
                   child: _preview(dark),
                 ),
               ),

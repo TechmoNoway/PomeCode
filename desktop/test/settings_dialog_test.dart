@@ -144,6 +144,7 @@ void main() {
           'setMaterial': 'materialChanged',
           'setAppearance': 'appearanceChanged',
           'setLanguage': 'languageChanged',
+          'setWindowControls': 'windowControlsChanged',
         }[call.method];
         if (event != null) {
           writes.add('${call.method}=${call.arguments}');
@@ -187,6 +188,12 @@ void main() {
       await tester.tap(find.byType(SwitchListTile));
       await tester.pumpAndSettle();
       expect(backdrops.last, [true, false]);
+      final controls = find.byKey(const ValueKey('windows-controls'));
+      await tester.ensureVisible(controls);
+      await tester.pumpAndSettle();
+      await tester.tap(controls);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(controls).value, isTrue);
       await tester.tap(find.byTooltip('Language'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Tiếng Việt'));
@@ -196,6 +203,7 @@ void main() {
         'setMaterial=acrylic',
         'setAppearance=dark',
         'setMaterial=solid',
+        'setWindowControls=windows',
         'setLanguage=vi',
       ]);
       await tester.tap(find.byTooltip('Kết nối macOS'));
@@ -215,12 +223,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SettingsView), findsNothing);
       expect(find.text('my-project'), findsOneWidget);
-      expect(find.text('App · Tự động'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('studio-scheme')),
+          matching: find.text('App'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('studio-device')),
+          matching: find.text('Tự động'),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(find.byTooltip('Tác vụ workspace'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SubmenuButton, 'Tệp'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Cài đặt dự án'));
+      await tester.tap(find.byKey(const ValueKey('menu-project-settings')));
       await tester.pumpAndSettle();
       expect(find.text('Scheme dùng chung'), findsOneWidget);
     },

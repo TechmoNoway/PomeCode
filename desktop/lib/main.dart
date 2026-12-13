@@ -24,6 +24,7 @@ import 'workspace_navigators.dart';
 import 'workspace_canvas.dart';
 import 'workspace_panel.dart';
 import 'storyboard.dart';
+import 'studio_controls.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -35,6 +36,7 @@ Future<void> main(List<String> args) async {
     appearance,
     language,
     material,
+    controls,
     transparency,
     panelOpacity,
     version,
@@ -42,6 +44,7 @@ Future<void> main(List<String> args) async {
     windowChannel.invokeMethod<String>('getAppearance'),
     windowChannel.invokeMethod<String>('getLanguage'),
     windowChannel.invokeMethod<String>('getMaterial'),
+    windowChannel.invokeMethod<String>('getWindowControls'),
     windowChannel.invokeMethod<int>('getTransparency'),
     windowChannel.invokeMethod<int>('getPanelOpacity'),
     windowChannel.invokeMethod<String>('getAppVersion'),
@@ -52,6 +55,7 @@ Future<void> main(List<String> args) async {
       simulatorTitle: simulator ? args[2] : null,
       initialAppearance: appearanceMode(appearance),
       initialLanguage: appLocale(language),
+      initialWindowsControls: controls == 'windows',
       initialAcrylic: material != 'solid',
       initialTransparency: transparency,
       initialPanelOpacity: panelOpacity,
@@ -69,6 +73,7 @@ class PomeCode extends StatefulWidget {
     this.initialAppearance = ThemeMode.light,
     this.initialLanguage = const Locale('en'),
     this.initialAcrylic = true,
+    this.initialWindowsControls = false,
     this.initialTransparency,
     this.initialPanelOpacity,
     this.recentProjects,
@@ -79,7 +84,7 @@ class PomeCode extends StatefulWidget {
   final String? simulatorTitle;
   final ThemeMode initialAppearance;
   final Locale initialLanguage;
-  final bool initialAcrylic;
+  final bool initialAcrylic, initialWindowsControls;
   final int? initialTransparency, initialPanelOpacity;
   final RecentProjectsStore? recentProjects;
 
@@ -90,11 +95,11 @@ class PomeCode extends StatefulWidget {
 class _PomeCodeState extends State<PomeCode> {
   static final _lightTheme = workspaceTheme(Brightness.light);
   static final _darkTheme = workspaceTheme(Brightness.dark);
-  static final _midnightTheme = workspaceTheme(Brightness.dark, midnight: true);
-
   late ThemeMode _appearance;
   late Locale _language;
   late bool _acrylic;
+  late bool _windowsControls = widget.initialWindowsControls;
+  bool _fullscreen = false;
   final _savedLevels = <GlassLevel, int>{};
   final _previewLevels = <GlassLevel, int>{};
   final _navigator = GlobalKey<NavigatorState>();
@@ -136,6 +141,10 @@ class _PomeCodeState extends State<PomeCode> {
           );
         case 'maximizedChanged':
           setState(() => _maximized = call.arguments == true);
+        case 'windowControlsChanged':
+          setState(() => _windowsControls = call.arguments == 'windows');
+        case 'fullscreenChanged':
+          setState(() => _fullscreen = call.arguments == true);
         case 'maximizeHovered':
           setState(() => _maximizeHovered = call.arguments == true);
       }
@@ -174,6 +183,7 @@ class _PomeCodeState extends State<PomeCode> {
     final device = widget.simulatorDevice;
     return AppearancePreferences(
       mode: _appearance,
+      windowsControls: _windowsControls,
       acrylic: _acrylic,
       transparency: _level(GlassLevel.transparency),
       panelOpacity: _level(GlassLevel.panelOpacity),
@@ -201,25 +211,16 @@ class _PomeCodeState extends State<PomeCode> {
           ),
         ),
         home: device == null
-            ? Builder(
-                builder: (context) {
-                  final theme = Theme.of(context);
-                  return Theme(
-                    data: !_launcherMode && theme.brightness == Brightness.dark
-                        ? _midnightTheme
-                        : theme,
-                    child: Workspace(
-                      version: widget.version,
-                      recentProjects: widget.recentProjects,
-                      maximized: _maximized,
-                      maximizeHovered: _maximizeHovered,
-                      onLauncherChanged: (launcher) => setState(() {
-                        _launcherMode = launcher;
-                        _maximizeHovered = false;
-                      }),
-                    ),
-                  );
-                },
+            ? Workspace(
+                version: widget.version,
+                recentProjects: widget.recentProjects,
+                maximized: _maximized,
+                maximizeHovered: _maximizeHovered,
+                fullscreen: _fullscreen,
+                onLauncherChanged: (launcher) => setState(() {
+                  _launcherMode = launcher;
+                  _maximizeHovered = false;
+                }),
               )
             : SimulatorViewer(device: device, title: widget.simulatorTitle),
       ),
@@ -247,6 +248,7 @@ class Workspace extends StatefulWidget {
     this.version,
     this.recentProjects,
     this.onLauncherChanged,
+    this.fullscreen = false,
     this.maximized = false,
     this.maximizeHovered = false,
   });
@@ -255,7 +257,7 @@ class Workspace extends StatefulWidget {
 
   final RecentProjectsStore? recentProjects;
   final ValueChanged<bool>? onLauncherChanged;
-  final bool maximized;
+  final bool maximized, fullscreen;
   final bool maximizeHovered;
 
   @override
@@ -275,10 +277,9 @@ class _WorkspaceState extends State<Workspace> {
   bool _showPanel = false;
   final _menuToggleFocus = FocusNode(debugLabel: 'Workspace menu toggle');
   final _firstMenuFocus = FocusNode(debugLabel: 'First workspace menu');
+  final _filterFocus = FocusNode(debugLabel: 'Quick open');
   final _searchFocus = FocusNode(debugLabel: 'Project search');
-  final _menuBarController = MenuController();
-  final _fileMenuController = MenuController();
-  FocusNode? _focusBeforeMenu;
+  final _menuController = MenuController();
   List<RecentProject> _recent = [];
   int _recentRequest = 0;
   bool _loadingRecent = true;
@@ -294,15 +295,14 @@ class _WorkspaceState extends State<Workspace> {
   bool _showFiles = true;
   bool _showInspector = false;
   bool _showCanvas = false;
-  bool _showMenus = false;
+  bool _explicitRight = false;
   Process? _debugProcess;
   bool _debugStopped = false;
   String? _debugFunction;
   List<dynamic> _debugVariables = [];
   String? _runningBundle;
-  double _navigatorFraction = .20;
-  double _inspectorFraction = .154;
-  double _canvasFraction = .49;
+  double? _leftWidth, _rightWidth, _panelHeight;
+  BuildLogEntry? _lastIssue;
   bool _loadingSchemes = false;
   bool _refreshingDevices = false;
   bool _manualScheme = false;
@@ -346,6 +346,7 @@ class _WorkspaceState extends State<Workspace> {
     _menuToggleFocus.dispose();
     _firstMenuFocus.dispose();
     _searchFocus.dispose();
+    _filterFocus.dispose();
     _target.dispose();
     _scheme.dispose();
     _buildLog.dispose();
@@ -448,7 +449,7 @@ class _WorkspaceState extends State<Workspace> {
   }
 
   Future<void> _chooseProject() async {
-    if (_choosingProject || _openingProject) return;
+    if (_choosingProject || _openingProject || _closingProject) return;
     setState(() => _choosingProject = true);
     try {
       final path = await filePickerChannel.invokeMethod<String>(
@@ -561,8 +562,13 @@ class _WorkspaceState extends State<Workspace> {
           : targets.length == 1
           ? targets.single
           : '';
+      // Validate the destination first. Cancellation must leave all buffers intact.
+      if (_projectRoot != null && (!await _canCloseProject() || !mounted)) {
+        return;
+      }
       _editor.clear();
       _buildLog.start();
+      _lastIssue = null;
       _sidebarIndex = 0;
       setState(() {
         _projectRoot = root;
@@ -573,8 +579,11 @@ class _WorkspaceState extends State<Workspace> {
         _activeTool = null;
         _panelTab = null;
         _showPanel = false;
-        _showCanvas = false;
-        _showMenus = false;
+        _explicitRight = false;
+        _showCanvas =
+            !flutter &&
+            target.isNotEmpty &&
+            MediaQuery.sizeOf(context).width >= 1100;
         _lastBuildSucceeded = null;
         _lastBuildDetail = null;
         _runningBundle = null;
@@ -650,7 +659,6 @@ class _WorkspaceState extends State<Workspace> {
       _vmStatusTimer?.cancel();
       setState(() {
         _projectRoot = null;
-        _focusBeforeMenu = null;
         _resetGuestConnection();
         _loadingSchemes = false;
         _vmState = 'Unknown';
@@ -799,9 +807,9 @@ class _WorkspaceState extends State<Workspace> {
       if (debugSession && mounted) {
         setState(() {
           _debugProcess = process;
-          _toolTabs.add(_WorkspaceTool.builds);
-          _activeTool = _WorkspaceTool.builds;
-          _showPanel = false;
+          _activeTool = null;
+          _panelTab = WorkspacePanelTab.debug;
+          _showPanel = true;
         });
       }
       final stdout = process.stdout.transform(
@@ -859,6 +867,9 @@ class _WorkspaceState extends State<Workspace> {
         if (debugSession) {
           setState(() {
             _debugProcess = null;
+            if (_panelTab == WorkspacePanelTab.debug) {
+              _panelTab = WorkspacePanelTab.output;
+            }
             _debugFunction = null;
             _debugVariables = [];
             _debugStopped = false;
@@ -1090,6 +1101,13 @@ class _WorkspaceState extends State<Workspace> {
       return;
     }
     setState(() {
+      _lastIssue = null;
+      _activeTool = null;
+      if (MediaQuery.sizeOf(context).width < 585) {
+        _showCanvas = _showInspector = false;
+      }
+      _panelTab = WorkspacePanelTab.output;
+      _showPanel = true;
       _activeBuild = launch ? _BuildMode.run : _BuildMode.build;
       _packingSource = true;
       _status = 'Preparing project…';
@@ -1140,6 +1158,11 @@ class _WorkspaceState extends State<Workspace> {
       );
       if (!mounted) return;
       setState(() {
+        if (exitCode != 0 && _buildLog.issueCount > 0) {
+          _panelTab = WorkspacePanelTab.warnings;
+          _showPanel = true;
+          _activeTool = null;
+        }
         _lastBuildSucceeded = exitCode == 0;
         _lastBuildDetail = _status;
       });
@@ -1385,6 +1408,9 @@ class _WorkspaceState extends State<Workspace> {
         });
       case 'stopped':
         setState(() {
+          _panelTab = WorkspacePanelTab.debug;
+          _showPanel = true;
+          _activeTool = null;
           _status = 'Paused in debugger';
           _debugStopped = true;
           _debugFunction = event['function'] as String?;
@@ -1547,7 +1573,9 @@ class _WorkspaceState extends State<Workspace> {
       minimumSize: const Size.square(28),
       padding: EdgeInsets.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      foregroundColor: selected ? GlassPalette.of(context).accent : null,
+      foregroundColor: selected
+          ? GlassPalette.of(context).ink
+          : GlassPalette.of(context).muted,
     ),
     icon: _activityIcon(icon, size: 17, active: active),
   );
@@ -1561,38 +1589,95 @@ class _WorkspaceState extends State<Workspace> {
     }
   }
 
-  void _toggleMenus({bool openFirst = false}) {
-    final show = !_showMenus;
-    if (show) _focusBeforeMenu = FocusManager.instance.primaryFocus;
-    setState(() => _showMenus = show);
-    if (show) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_showMenus) return;
-        _firstMenuFocus.requestFocus();
-        if (openFirst) _fileMenuController.open();
-      });
+  void _toggleMenus() {
+    if (_menuController.isOpen) {
+      _menuController.close();
+      _menuToggleFocus.requestFocus();
     } else {
-      final previous = _focusBeforeMenu;
-      _focusBeforeMenu = null;
-      if (previous?.context != null && previous!.canRequestFocus) {
-        previous.requestFocus();
-      } else {
-        _menuToggleFocus.requestFocus();
-      }
+      _menuController.open();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _menuController.isOpen) _firstMenuFocus.requestFocus();
+      });
     }
   }
 
-  void _dismissMenus() {
-    if (_menuBarController.isOpen) {
-      _menuBarController.close();
-    } else {
-      _toggleMenus();
+  Future<void> _toggleFullscreen() async {
+    try {
+      await windowChannel.invokeMethod<void>('toggleFullscreen');
+    } on PlatformException {
+      if (mounted) _notice(context.tr('Window mode could not be changed.'));
     }
+  }
+
+  void _keyboardHelp() {
+    showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(c.tr('Keyboard shortcuts')),
+        content: SizedBox(
+          width: 360,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (name, keys) in [
+                  ('Workspace actions', 'F10'),
+                  ('Open Project…', 'Ctrl+O'),
+                  ('Go to file…', 'Ctrl+P'),
+                  ('Find in project', 'Ctrl+Shift+F'),
+                  ('Save all', 'Ctrl+Shift+S'),
+                  ('Show navigator', 'Ctrl+0'),
+                  ('Toggle bottom panel', 'Ctrl+Shift+Y'),
+                  ('File Inspector', 'Ctrl+Alt+0'),
+                  ('Run on iPhone', 'Ctrl+R'),
+                  ('Build iOS', 'Ctrl+B'),
+                  ('Stop app', 'Ctrl+.'),
+                  ('Next issue', 'F8'),
+                  if (!_flutter) ...[
+                    ('Debug with LLDB', 'F5'),
+                    ('Breakpoint', 'F9'),
+                  ],
+                  ('Toggle full screen', 'F11'),
+                  ('Settings', 'Ctrl+,'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            c.tr(name),
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                        Text(
+                          keys,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: GlassPalette.of(c).muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: Text(c.tr('Close')),
+          ),
+        ],
+      ),
+    );
   }
 
   bool get _controlsAvailable =>
       !_busy &&
       !_stoppingVM &&
+      !_choosingProject &&
       !_openingProject &&
       !_closingProject &&
       !_startingBuild &&
@@ -1646,7 +1731,10 @@ class _WorkspaceState extends State<Workspace> {
 
   void _openPanel(WorkspacePanelTab tab) {
     setState(() {
-      if (_activeTool == _WorkspaceTool.builds) _activeTool = null;
+      _activeTool = null;
+      if (MediaQuery.sizeOf(context).width < 585) {
+        _showCanvas = _showInspector = false;
+      }
       _panelTab = tab;
       _showPanel = true;
     });
@@ -1660,28 +1748,36 @@ class _WorkspaceState extends State<Workspace> {
   void _showSidebarTab(int index) {
     setState(() {
       _showFiles = true;
+      if (MediaQuery.sizeOf(context).width < 900) {
+        _showCanvas = _showInspector = false;
+      }
       _sidebarIndex = index;
     });
     if (index == 0) _showEditor(focus: true);
     if (index == 1) _searchFocus.requestFocus();
   }
 
-  Widget _workspaceMenus() {
+  void _quickOpen() {
+    _showSidebarTab(0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _sidebarIndex == 0 && _showFiles) {
+        _filterFocus.requestFocus();
+      }
+    });
+  }
+
+  Widget _workspaceMenu(String root) {
     final colors = GlassPalette.of(context);
-    final topStyle = TextButton.styleFrom(
-      foregroundColor: colors.ink,
-      minimumSize: const Size(0, 32),
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-    );
+    final canSwitch = _controlsAvailable && !_editor.isSaving;
     const shortcuts = {
       'Settings': SingleActivator(LogicalKeyboardKey.comma, control: true),
-      'Save all files': SingleActivator(
+      'Open Project…': SingleActivator(LogicalKeyboardKey.keyO, control: true),
+      'Save all': SingleActivator(
         LogicalKeyboardKey.keyS,
         control: true,
         shift: true,
       ),
+      'Go to file…': SingleActivator(LogicalKeyboardKey.keyP, control: true),
       'Find in project': SingleActivator(
         LogicalKeyboardKey.keyF,
         control: true,
@@ -1692,42 +1788,20 @@ class _WorkspaceState extends State<Workspace> {
         control: true,
         shift: true,
       ),
+      'Toggle full screen': SingleActivator(LogicalKeyboardKey.f11),
+      'Debug with LLDB': SingleActivator(LogicalKeyboardKey.f5),
       'Build iOS': SingleActivator(LogicalKeyboardKey.keyB, control: true),
       'Run on iPhone': SingleActivator(LogicalKeyboardKey.keyR, control: true),
       'Stop app': SingleActivator(LogicalKeyboardKey.period, control: true),
     };
     final menus = <String, List<(String, IconData, VoidCallback?)>>{
-      'File': [
-        (
-          'Open project launcher',
-          Icons.folder_open_outlined,
-          _controlsAvailable ? _returnToLauncher : null,
-        ),
-        (
-          'Save all files',
-          Icons.save_outlined,
-          _packingSource ? null : _saveAll,
-        ),
-        (
-          'Project settings',
-          Icons.tune_rounded,
-          _controlsAvailable ? _configureProject : null,
-        ),
-        (
-          'Settings',
-          Icons.settings_outlined,
-          () => DesktopWindow.showSettings(context),
-        ),
-      ],
-      'Edit': [
-        ('Find in project', Icons.search, () => _showSidebarTab(1)),
-        ('Object Library', Icons.add, _library),
-      ],
       'View': [
+        ('Toggle full screen', Icons.fullscreen, _toggleFullscreen),
+
         (
           _showFiles ? 'Hide project sidebar' : 'Show project sidebar',
           Icons.view_sidebar_outlined,
-          () => setState(() => _showFiles = !_showFiles),
+          _toggleNavigator,
         ),
         (
           'Issues',
@@ -1739,11 +1813,7 @@ class _WorkspaceState extends State<Workspace> {
           Icons.inventory_2_outlined,
           () => _openPanel(WorkspacePanelTab.dependencies),
         ),
-        (
-          'Canvas',
-          Icons.phone_iphone_outlined,
-          () => setState(() => _showCanvas = !_showCanvas),
-        ),
+        ('Canvas', Icons.phone_iphone_outlined, _toggleRight),
         (
           'Build output',
           Icons.splitscreen_outlined,
@@ -1752,7 +1822,7 @@ class _WorkspaceState extends State<Workspace> {
         (
           'File Inspector',
           Icons.view_sidebar_rounded,
-          () => setState(() => _showInspector = !_showInspector),
+          () => _toggleRight(inspector: true),
         ),
       ],
       'Build': [
@@ -1766,8 +1836,7 @@ class _WorkspaceState extends State<Workspace> {
           Icons.refresh_rounded,
           _canBuild ? () => _refreshSchemes(refresh: true) : null,
         ),
-      ],
-      'Run': [
+
         (
           'Run on iPhone',
           Icons.play_arrow_rounded,
@@ -1782,17 +1851,14 @@ class _WorkspaceState extends State<Workspace> {
               : null,
         ),
         (
-          'Open Simulator Window',
-          Icons.phone_iphone_outlined,
-          _stoppingVM ? null : _openSimulatorWindow,
-        ),
-        (
           'Refresh devices',
           Icons.refresh_rounded,
           _controlsAvailable ? _findDevices : null,
         ),
       ],
       'Tools': [
+        ('Object Library', Icons.add, _library),
+
         (
           'Check connection',
           Icons.link_rounded,
@@ -1824,116 +1890,669 @@ class _WorkspaceState extends State<Workspace> {
         ),
       ],
     };
-    return MenuTheme(
-      data: MenuThemeData(
-        style: MenuStyle(
-          backgroundColor: WidgetStatePropertyAll(colors.toolbar),
-          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-          shape: WidgetStatePropertyAll(
-            RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(6),
-              side: BorderSide(color: colors.hairline),
+    final buttonStyle = TextButton.styleFrom(
+      minimumSize: const Size(0, 31),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      foregroundColor: colors.ink,
+      textStyle: const TextStyle(fontFamily: 'Segoe UI', fontSize: 13),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+      visualDensity: VisualDensity.standard,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+    final menuStyle = MenuStyle(
+      backgroundColor: WidgetStatePropertyAll(colors.menu),
+      surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+      elevation: const WidgetStatePropertyAll(2),
+      shadowColor: const WidgetStatePropertyAll(Color(0x36000000)),
+      padding: const WidgetStatePropertyAll(EdgeInsets.all(5)),
+      minimumSize: const WidgetStatePropertyAll(Size(268, 0)),
+      shape: WidgetStatePropertyAll(
+        RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: colors.hairline),
+        ),
+      ),
+    );
+    Widget item(
+      String label,
+      IconData icon,
+      VoidCallback? action, {
+      Widget? trailing,
+    }) => MenuItemButton(
+      focusNode: label == 'Open Project…' ? _firstMenuFocus : null,
+      style: buttonStyle,
+      onPressed: action,
+      shortcut: shortcuts[label],
+      leadingIcon: Icon(icon, size: 15, color: colors.muted),
+      trailingIcon: trailing,
+      child: Text(context.tr(label)),
+    );
+    final divider = Divider(
+      height: 9,
+      indent: 5,
+      endIndent: 5,
+      color: colors.hairline,
+    );
+    return MenuAnchor(
+      controller: _menuController,
+      childFocusNode: _menuToggleFocus,
+      alignmentOffset: const Offset(0, 4),
+      style: menuStyle,
+      menuChildren: [
+        MenuItemButton(
+          key: const ValueKey('menu-project-settings'),
+          style: buttonStyle,
+          onPressed: _controlsAvailable ? _configureProject : null,
+          leadingIcon: const Icon(Icons.view_in_ar_outlined, size: 18),
+          trailingIcon: Icon(
+            Icons.settings_outlined,
+            size: 16,
+            color: colors.muted,
+          ),
+          child: Tooltip(
+            message: root,
+            child: SizedBox(
+              width: 175,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _baseName(root),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                    Text(
+                      [
+                        _flutter ? 'Flutter' : 'Xcode',
+                        context.tr('Project settings'),
+                      ].join(' · '),
+                      style: TextStyle(color: colors.muted, fontSize: 12),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
-      ),
-      child: MenuBar(
-        controller: _menuBarController,
-        style: const MenuStyle(
-          backgroundColor: WidgetStatePropertyAll(Colors.transparent),
-          padding: WidgetStatePropertyAll(EdgeInsets.zero),
-          elevation: WidgetStatePropertyAll(0),
+        divider,
+        item(
+          'Open Project…',
+          Icons.folder_open_outlined,
+          canSwitch ? _chooseProject : null,
         ),
-        children: [
-          for (final menu in menus.entries)
-            SubmenuButton(
-              controller: menu.key == 'File' ? _fileMenuController : null,
-              focusNode: menu.key == 'File' ? _firstMenuFocus : null,
-              style: topStyle,
-              menuChildren: [
-                for (final (label, icon, action) in menu.value)
-                  MenuItemButton(
-                    onPressed: action,
-                    shortcut: shortcuts[label],
-                    leadingIcon: Icon(icon, size: 16),
-                    child: Text(context.tr(label)),
+        SubmenuButton(
+          style: buttonStyle,
+          menuStyle: menuStyle,
+          leadingIcon: Icon(Icons.history, size: 16, color: colors.muted),
+          menuChildren: [
+            for (final project in _recent)
+              MenuItemButton(
+                style: buttonStyle,
+                onPressed: canSwitch
+                    ? () => _openProject(project.path, fromRecent: true)
+                    : null,
+                child: Tooltip(
+                  message: project.path,
+                  child: SizedBox(
+                    width: 245,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            project.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            project.path,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: colors.muted, fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-              ],
-              child: Text(context.tr(menu.key)),
+                ),
+              ),
+            divider,
+            item(
+              'Open project launcher',
+              Icons.home_outlined,
+              canSwitch ? _returnToLauncher : null,
             ),
-        ],
+          ],
+          child: Text(context.tr('Recent Projects')),
+        ),
+        item('Save all', Icons.save_outlined, _packingSource ? null : _saveAll),
+        divider,
+        item('Go to file…', Icons.description_outlined, _quickOpen),
+        item('Find in project', Icons.search, () => _showSidebarTab(1)),
+        divider,
+        item(
+          'Devices',
+          Icons.phone_iphone_outlined,
+          () => _openTool(_WorkspaceTool.devices),
+        ),
+        item(
+          'Simulator',
+          Icons.open_in_new,
+          _stoppingVM ? null : _openSimulatorWindow,
+        ),
+        item(
+          'macOS Connection',
+          Icons.monitor_outlined,
+          () => DesktopWindow.showSettings(context, connection: true),
+          trailing: _guestConnected == true
+              ? Text(
+                  context.tr('Connected'),
+                  style: TextStyle(fontSize: 12, color: colors.success),
+                )
+              : Tooltip(
+                  message: _vmState,
+                  child: Icon(
+                    _guestConnected == false
+                        ? Icons.link_off
+                        : Icons.help_outline,
+                    color: colors.muted,
+                    size: 16,
+                  ),
+                ),
+        ),
+        divider,
+        for (final menu in menus.entries)
+          SubmenuButton(
+            style: buttonStyle,
+            menuStyle: menuStyle,
+            leadingIcon: Icon(
+              switch (menu.key) {
+                'View' => Icons.view_sidebar_outlined,
+                'Build' => Icons.build_outlined,
+                _ => Icons.tune,
+              },
+              size: 15,
+              color: colors.muted,
+            ),
+            menuChildren: [
+              for (final (label, icon, action) in menu.value)
+                item(label, icon, action),
+            ],
+            child: Text(context.tr(menu.key)),
+          ),
+        divider,
+        item('Keyboard shortcuts', Icons.keyboard_outlined, _keyboardHelp),
+        item(
+          'Settings',
+          Icons.settings_outlined,
+          () => DesktopWindow.showSettings(context),
+        ),
+      ],
+      builder: (context, controller, child) => Tooltip(
+        message: context.tr('Workspace actions'),
+        child: TextButton(
+          key: const ValueKey('workspace-menu'),
+          focusNode: _menuToggleFocus,
+          style: TextButton.styleFrom(
+            backgroundColor: controller.isOpen ? colors.well : null,
+            minimumSize: const Size(54, 32),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(6),
+            ),
+          ),
+          onPressed: () =>
+              controller.isOpen ? controller.close() : controller.open(),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const PomeMark(size: 21),
+              const SizedBox(width: 5),
+              Icon(
+                controller.isOpen
+                    ? Icons.keyboard_arrow_up
+                    : Icons.keyboard_arrow_down,
+                size: 15,
+                color: colors.muted,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
   Widget _dragRegion() => GestureDetector(
     behavior: HitTestBehavior.opaque,
-    onDoubleTap: () => windowChannel.invokeMethod<void>('toggleMaximize'),
+    onDoubleTap: widget.fullscreen
+        ? _toggleFullscreen
+        : () => windowChannel.invokeMethod<void>('toggleMaximize'),
     onPanStart: (details) {
-      if (details.kind == PointerDeviceKind.mouse) {
+      if (!widget.fullscreen && details.kind == PointerDeviceKind.mouse) {
         windowChannel.invokeMethod<void>('dragWorkspace');
       }
     },
   );
 
-  Widget _menuButton() => IconButton(
-    tooltip: context.tr('Workspace actions'),
-    focusNode: _menuToggleFocus,
-    isSelected: _showMenus,
-    style: IconButton.styleFrom(
-      minimumSize: const Size.square(28),
-      padding: EdgeInsets.zero,
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    ),
-    icon: const Icon(Icons.more_horiz_rounded, size: 18),
-    onPressed: _toggleMenus,
-  );
+  Set<String> get _schemeChoices => {
+    if (_flutter) '',
+    ..._schemes.where((name) => name.isNotEmpty),
+    if (_scheme.text.isNotEmpty) _scheme.text,
+  };
 
-  Widget _workspaceTitle(double leadingWidth) => SizedBox(
-    height: 42,
+  void _selectScheme(String name) => setState(() {
+    _scheme.text = name;
+    _manualScheme = !_flutter && !_schemes.contains(name);
+  });
+
+  PopupMenuItem<VoidCallback> _choice(
+    String text,
+    VoidCallback select, {
+    bool selected = false,
+    IconData? icon,
+  }) => PopupMenuItem(
+    height: 34,
+    value: select,
     child: Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SizedBox(
-          width: leadingWidth,
-          child: Row(
-            children: [
-              WorkspaceWindowControls(
-                maximized: widget.maximized,
-                maximizeHovered: widget.maximizeHovered,
-              ),
-              if (!_showFiles) _menuButton(),
-              Expanded(child: _dragRegion()),
-            ],
-          ),
+          width: 22,
+          child: selected || icon != null
+              ? Icon(selected ? Icons.check : icon, size: 16)
+              : null,
         ),
         Expanded(
-          child: ProjectEditorTabs(
-            controller: _editor,
-            dragRegion: _dragRegion(),
-            filesActive: _activeTool == null,
-            onSelectFile: _showEditor,
-            tools: [
-              for (final tool in _toolTabs)
-                EditorTitleTab(
-                  key: ValueKey(tool),
-                  title: context.tr(tool.label),
-                  icon: tool.icon,
-                  selected: _activeTool == tool,
-                  onSelect: () => _openTool(tool),
-                  closeLabel: context.tr(
-                    tool == _WorkspaceTool.builds
-                        ? 'Close Builds'
-                        : 'Close Devices',
-                  ),
-                  onClose: () => _closeTool(tool),
-                ),
-            ],
-          ),
+          child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis),
         ),
       ],
     ),
   );
+
+  Widget _targetSelectors() {
+    final colors = GlassPalette.of(context);
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(6),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: StudioSelector(
+              key: const ValueKey('studio-scheme'),
+              label: 'Scheme',
+              value: _currentSchemeLabel,
+              icon: Icons.view_in_ar_outlined,
+              enabled: _canBuild,
+              items: (_) => [
+                for (final name in _schemeChoices)
+                  _choice(
+                    _schemeLabel(name),
+                    () => _selectScheme(name),
+                    selected: _scheme.text == name,
+                  ),
+                if (_schemeChoices.isNotEmpty) const PopupMenuDivider(),
+                _choice(
+                  context.tr('Refresh schemes'),
+                  () => _refreshSchemes(refresh: true),
+                  icon: Icons.refresh,
+                ),
+                _choice(
+                  context.tr('Project settings'),
+                  _configureProject,
+                  icon: Icons.tune,
+                ),
+              ],
+            ),
+          ),
+          VerticalDivider(
+            width: 1,
+            indent: 6,
+            endIndent: 6,
+            color: colors.muted.withValues(alpha: .4),
+          ),
+          Expanded(
+            child: StudioSelector(
+              key: const ValueKey('studio-device'),
+              label: 'Device',
+              value: _currentSimulatorLabel,
+              icon: Icons.phone_iphone_outlined,
+              enabled: _controlsAvailable,
+              items: (_) => [
+                _choice(
+                  context.tr('Automatic'),
+                  () => setState(() => _device = null),
+                  selected: _device == null,
+                ),
+                for (final device in _devices)
+                  _choice(
+                    '${_deviceLabel(device)} · ${device.state}',
+                    () => setState(() => _device = device.id),
+                    selected: _device == device.id,
+                  ),
+                const PopupMenuDivider(),
+                _choice(
+                  context.tr('Refresh devices'),
+                  _findDevices,
+                  icon: Icons.refresh,
+                ),
+                _choice(
+                  context.tr('Devices'),
+                  () => _openTool(_WorkspaceTool.devices),
+                  icon: Icons.devices_outlined,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _toggleNavigator() {
+    if (_explicitRight &&
+        _activeTool == null &&
+        (_showCanvas || _showInspector) &&
+        MediaQuery.sizeOf(context).width < 900) {
+      _showSidebarTab(_sidebarIndex);
+      return;
+    }
+    setState(() => _showFiles = !_showFiles);
+  }
+
+  void _toggleRight({bool inspector = false}) {
+    setState(() {
+      if (!_explicitRight && MediaQuery.sizeOf(context).width < 900) {
+        _showCanvas = _showInspector = false;
+      }
+      _explicitRight = true;
+      _activeTool = null;
+      if (inspector) {
+        _showInspector = !_showInspector;
+        _showCanvas = false;
+      } else {
+        _showCanvas = !_showCanvas;
+        _showInspector = false;
+      }
+    });
+  }
+
+  Widget _runStrip(double width) {
+    final colors = GlassPalette.of(context);
+    final compact = width < 455;
+    final debugging = _debugProcess != null;
+    final running = _runningBundle != null && !debugging && !_startingBuild;
+    final label = debugging ? (_debugStopped ? 'Continue' : 'Pause') : 'Run';
+    final scaled = MediaQuery.textScalerOf(context).scale(13) > 16;
+    final text = !compact && !scaled;
+    return SizedBox(
+      height: 31,
+      width: width,
+      child: Row(
+        children: [
+          Expanded(child: _targetSelectors()),
+          const SizedBox(width: 8),
+          Tooltip(
+            message: context.tr(debugging ? label : 'Run on iPhone'),
+            child: FilledButton(
+              key: const ValueKey('studio-run'),
+              onPressed: debugging
+                  ? () => _debugCommand(_debugStopped ? 'continue' : 'pause')
+                  : _canBuild
+                  ? _runFromToolbar
+                  : null,
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.accent,
+                foregroundColor: colors.onAccent,
+                minimumSize: const Size(32, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: EdgeInsets.symmetric(horizontal: text ? 12 : 6),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _activityIcon(
+                    debugging && !_debugStopped
+                        ? Icons.pause
+                        : Icons.play_arrow_rounded,
+                    active: _activeBuild == _BuildMode.run && !debugging,
+                    size: 18,
+                  ),
+                  if (text) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      context.tr(label),
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (running && width >= 500 && !scaled)
+            Tooltip(
+              message: context.tr('Open Simulator Window'),
+              child: TextButton.icon(
+                onPressed: _stoppingVM ? null : _openSimulatorWindow,
+                style: TextButton.styleFrom(
+                  foregroundColor: colors.success,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+                icon: const Icon(Icons.open_in_new, size: 15),
+                label: Text(
+                  context.tr('Running'),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ),
+          if (_stopAction != null)
+            _icon('Stop app', Icons.stop_rounded, _stopAction),
+          if (text && !running && !debugging)
+            Tooltip(
+              message: context.tr('Build iOS'),
+              child: TextButton.icon(
+                onPressed: _canBuild ? () => _runProject(launch: false) : null,
+                style: TextButton.styleFrom(
+                  foregroundColor: colors.ink,
+                  padding: const EdgeInsets.symmetric(horizontal: 9),
+                ),
+                icon: _activityIcon(
+                  Icons.hardware_outlined,
+                  size: 17,
+                  active: _activeBuild == _BuildMode.build,
+                ),
+                label: Text(
+                  context.tr('Build'),
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ),
+            )
+          else
+            _icon(
+              'Build iOS',
+              Icons.hardware_outlined,
+              _canBuild ? () => _runProject(launch: false) : null,
+              active: _activeBuild == _BuildMode.build,
+            ),
+          if (!_flutter && width >= 400)
+            _icon(
+              'Debug with LLDB',
+              Icons.bug_report_outlined,
+              _canBuild ? () => _runProject(launch: true, debug: true) : null,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _studioTitle(String root, double width) {
+    final colors = GlassPalette.of(context);
+    final windows = AppearancePreferences.of(context).windowsControls;
+    final stacked = width < (windows ? 1050 : 860);
+    final margin = windows ? 322.0 : 192.0;
+    final navigatorVisible =
+        _showFiles &&
+        (width >= 900 ||
+            _activeTool != null ||
+            !_explicitRight ||
+            (!_showCanvas && !_showInspector));
+    final controls = WorkspaceWindowControls(
+      maximized: widget.maximized,
+      maximizeHovered: widget.maximizeHovered,
+      fullscreen: widget.fullscreen,
+      onFullscreen: _toggleFullscreen,
+      onClose: _controlsAvailable ? _returnToLauncher : null,
+    );
+    return Material(
+      key: const ValueKey('studio-header'),
+      color: colors.toolbar,
+      child: Column(
+        children: [
+          SizedBox(
+            height: 48,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(child: _dragRegion()),
+                Row(
+                  children: [
+                    const SizedBox(width: 13),
+                    if (!windows) ...[controls, const SizedBox(width: 7)],
+                    _workspaceMenu(root),
+                    const Spacer(),
+                    if (width >= (windows ? 480 : 365)) ...[
+                      Transform.flip(
+                        flipX: true,
+                        child: _icon(
+                          navigatorVisible
+                              ? 'Hide project sidebar'
+                              : 'Show project sidebar',
+                          Icons.view_sidebar_outlined,
+                          _toggleNavigator,
+                          selected: navigatorVisible,
+                        ),
+                      ),
+                      _icon(
+                        'Toggle bottom panel',
+                        Icons.splitscreen_outlined,
+                        _toggleOutput,
+                        selected: _showPanel,
+                      ),
+                      _icon(
+                        'Canvas',
+                        Icons.view_sidebar_outlined,
+                        _toggleRight,
+                        selected:
+                            _showCanvas &&
+                            (_explicitRight || width >= 900) &&
+                            _activeTool == null,
+                      ),
+                      const VerticalDivider(
+                        width: 12,
+                        indent: 15,
+                        endIndent: 15,
+                      ),
+                      _icon(
+                        'Switch theme',
+                        Theme.of(context).brightness == Brightness.dark
+                            ? Icons.light_mode_outlined
+                            : Icons.dark_mode_outlined,
+                        () => windowChannel.invokeMethod<void>(
+                          'setAppearance',
+                          Theme.of(context).brightness == Brightness.dark
+                              ? 'light'
+                              : 'dark',
+                        ),
+                      ),
+                    ],
+                    if (width >= (windows ? 310 : 330))
+                      _icon(
+                        'Settings',
+                        Icons.settings_outlined,
+                        () => DesktopWindow.showSettings(context),
+                      ),
+                    if (windows) controls else const SizedBox(width: 12),
+                  ],
+                ),
+                if (!stacked)
+                  _runStrip((width - 2 * margin).clamp(390.0, 510.0)),
+              ],
+            ),
+          ),
+          if (stacked)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: _runStrip((width - 16).clamp(0.0, 510.0)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _documentTabs() {
+    final colors = GlassPalette.of(context);
+    final narrow = MediaQuery.sizeOf(context).width < 560;
+    return Container(
+      height: 41,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(bottom: BorderSide(color: colors.hairline)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: ProjectEditorTabs(
+              controller: _editor,
+              dragRegion: const SizedBox.shrink(),
+              filesActive: _activeTool == null,
+              onSelectFile: _showEditor,
+              tools: [
+                for (final tool in _toolTabs)
+                  EditorTitleTab(
+                    key: ValueKey(tool),
+                    title: context.tr(tool.label),
+                    icon: tool.icon,
+                    selected: _activeTool == tool,
+                    onSelect: () => _openTool(tool),
+                    closeLabel: context.tr(
+                      tool == _WorkspaceTool.builds
+                          ? 'Close Builds'
+                          : 'Close Devices',
+                    ),
+                    onClose: () => _closeTool(tool),
+                  ),
+              ],
+            ),
+          ),
+          if (!narrow) _icon('Quick open', Icons.search, _quickOpen),
+          if (!narrow)
+            _icon(
+              'File Inspector',
+              Icons.view_sidebar_rounded,
+              () => _toggleRight(inspector: true),
+              selected: _showInspector,
+            ),
+          const SizedBox(width: 4),
+        ],
+      ),
+    );
+  }
 
   Widget _executionStatus(
     IconData icon,
@@ -2040,78 +2659,6 @@ class _WorkspaceState extends State<Workspace> {
           .firstOrNull ??
       context.tr('Automatic');
 
-  Widget _targetSummaryButton() {
-    final colors = GlassPalette.of(context);
-    final summary = '$_currentSchemeLabel · $_currentSimulatorLabel';
-    return Tooltip(
-      message: '${context.tr('Run target')} · $summary',
-      child: TextButton.icon(
-        onPressed: () => _openTool(_WorkspaceTool.devices),
-        style: TextButton.styleFrom(
-          foregroundColor: colors.muted,
-          minimumSize: const Size(0, 26),
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
-        icon: Icon(_WorkspaceTool.devices.icon, size: 15),
-        label: Text(
-          summary,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 11),
-        ),
-      ),
-    );
-  }
-
-  Widget _runButtons() => Wrap(
-    spacing: 6,
-    runSpacing: 6,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    children: [
-      Tooltip(
-        message: context.tr('Run on iPhone'),
-        child: FilledButton.icon(
-          icon: _activityIcon(
-            Icons.play_arrow_rounded,
-            size: 17,
-            active: _activeBuild == _BuildMode.run,
-          ),
-          label: Text(context.tr('Run')),
-          onPressed: _canBuild ? _runFromToolbar : null,
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(0, 34),
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-        ),
-      ),
-      Tooltip(
-        message: context.tr('Build iOS'),
-        child: OutlinedButton.icon(
-          onPressed: _canBuild ? () => _runProject(launch: false) : null,
-          icon: _activityIcon(
-            Icons.hardware_outlined,
-            size: 16,
-            active: _activeBuild == _BuildMode.build,
-          ),
-          label: Text(context.tr('Build')),
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, 34),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-        ),
-      ),
-      if (_stopAction != null)
-        _icon('Stop app', Icons.stop_rounded, _stopAction),
-      _icon(
-        'Open Simulator Window',
-        Icons.open_in_new_rounded,
-        _stoppingVM ? null : _openSimulatorWindow,
-      ),
-    ],
-  );
-
   Widget _targetOption(String label, bool selected, VoidCallback? action) {
     final colors = GlassPalette.of(context);
     return Semantics(
@@ -2139,11 +2686,7 @@ class _WorkspaceState extends State<Workspace> {
 
   Widget _runTargetPage() {
     final colors = GlassPalette.of(context);
-    final schemes = <String>{
-      if (_flutter) '',
-      ..._schemes.where((name) => name.isNotEmpty),
-      if (_scheme.text.isNotEmpty) _scheme.text,
-    };
+    final schemes = _schemeChoices;
     Widget section(String title, Widget refresh, List<Widget> options) =>
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2188,12 +2731,7 @@ class _WorkspaceState extends State<Workspace> {
           _targetOption(
             _schemeLabel(name),
             name == _scheme.text,
-            _canBuild
-                ? () => setState(() {
-                    _scheme.text = name;
-                    _manualScheme = !_flutter && !_schemes.contains(name);
-                  })
-                : null,
+            _canBuild ? () => _selectScheme(name) : null,
           ),
       ],
     );
@@ -2243,7 +2781,6 @@ class _WorkspaceState extends State<Workspace> {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  _runButtons(),
                 ],
               ),
               const SizedBox(height: 16),
@@ -2297,6 +2834,16 @@ class _WorkspaceState extends State<Workspace> {
         'Build in progress',
         colors.muted,
       ),
+      (_, true) when _debugProcess != null => (
+        Icons.bug_report_outlined,
+        _debugStopped ? 'Paused in debugger' : 'Running in debugger',
+        colors.success,
+      ),
+      (_, true) when _runningBundle != null => (
+        Icons.play_arrow_rounded,
+        'Running',
+        colors.success,
+      ),
       (_, true) => (
         Icons.check_circle_outline_rounded,
         'Last build succeeded',
@@ -2320,91 +2867,88 @@ class _WorkspaceState extends State<Workspace> {
     );
   }
 
+  void _nextIssue() {
+    final issues = _buildLog.issues
+        .where((e) => e.relativeFile != null && (e.line ?? 0) > 0)
+        .toList();
+    _openPanel(WorkspacePanelTab.warnings);
+    if (issues.isEmpty) return;
+    final index = _lastIssue == null ? -1 : issues.indexOf(_lastIssue!);
+    _lastIssue = issues[(index + 1) % issues.length];
+    _openLocation(_lastIssue!);
+  }
+
   Widget _workspaceStatusBar() {
     final colors = GlassPalette.of(context);
-    final showingBuild = _activeTool == _WorkspaceTool.builds;
-    final error =
-        _lastBuildSucceeded == false && !_startingBuild && !showingBuild
+    final error = _lastBuildSucceeded == false && !_startingBuild
         ? _buildLog.primaryError
         : null;
     final file = error?.relativeFile?.split('/').last;
     final line = error?.line;
-    final operationFailed = _failed && _status != _lastBuildDetail;
     final operation =
-        !_stoppingVM && !_startingBuild && (_busy || operationFailed)
-        ? context.message(_status)
-        : null;
-    final errorLink = file != null && line != null
-        ? Tooltip(
-            message: context.tr('Jump to first build error'),
-            child: TextButton(
-              onPressed: () => _openLocation(error!),
-              style: TextButton.styleFrom(
-                foregroundColor: colors.ink,
-                minimumSize: const Size(0, 26),
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: Text(
-                '$file:$line',
-                overflow: TextOverflow.ellipsis,
-                maxLines: 1,
-                style: const TextStyle(
-                  decoration: TextDecoration.underline,
-                  fontSize: 12,
-                ),
-              ),
-            ),
-          )
-        : null;
-    final log = _icon(
-      _showPanel ? 'Hide bottom panel' : 'Show bottom panel',
-      _showPanel ? Icons.splitscreen_rounded : Icons.splitscreen_outlined,
-      _toggleOutput,
-      selected: _showPanel,
-    );
+        !_stoppingVM && (_busy || _failed && _status != _lastBuildDetail);
     return Material(
       key: const ValueKey('workspace-status-bar'),
       color: colors.toolbar,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: LayoutBuilder(
-              builder: (context, bounds) {
-                final compact = bounds.maxWidth < 665;
-                final build = Row(
-                  children: [
-                    Flexible(flex: 3, child: _buildStatus()),
-                    if (errorLink != null) ...[
-                      const SizedBox(width: 4),
-                      if (bounds.maxWidth < 380)
-                        _icon(
-                          'Jump to first build error',
-                          Icons.open_in_new_rounded,
-                          () => _openLocation(error!),
-                        )
-                      else
-                        Flexible(flex: 4, child: errorLink),
-                    ],
-                    if (operation != null) ...[
-                      const SizedBox(width: 8),
-                      Flexible(
-                        flex: 5,
+          LayoutBuilder(
+            builder: (context, bounds) {
+              final narrow = bounds.maxWidth < 660;
+              final status = Row(
+                children: [
+                  Flexible(
+                    child: InkWell(
+                      onTap: () =>
+                          DesktopWindow.showSettings(context, connection: true),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 208),
+                        child: _connectionStatus(),
+                      ),
+                    ),
+                  ),
+                  const VerticalDivider(width: 18, indent: 6, endIndent: 6),
+                  Flexible(
+                    child: InkWell(
+                      onTap: () => _openPanel(WorkspacePanelTab.output),
+                      child: _buildStatus(),
+                    ),
+                  ),
+                  if (file != null && line != null)
+                    Flexible(
+                      child: Tooltip(
+                        message: context.tr('Jump to first build error'),
+                        child: TextButton(
+                          onPressed: () => _openLocation(error!),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            minimumSize: Size.zero,
+                          ),
+                          child: Text(
+                            '$file:$line',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (operation)
+                    Flexible(
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 8),
                         child: Tooltip(
-                          message: operation,
-                          excludeFromSemantics: true,
+                          message: context.message(_status),
                           child: Semantics(
                             liveRegion: true,
                             child: Text(
-                              operation,
+                              context.message(_status),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11,
-                                color: operationFailed
+                                fontSize: 12,
+                                color: _failed
                                     ? Theme.of(context).colorScheme.error
                                     : colors.muted,
                               ),
@@ -2412,59 +2956,155 @@ class _WorkspaceState extends State<Workspace> {
                           ),
                         ),
                       ),
-                    ],
-                  ],
-                );
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                    ),
+                ],
+              );
+              return Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Column(
                   children: [
-                    if (compact)
-                      SizedBox(
-                        height: 28,
-                        child: Row(
-                          children: [
-                            Expanded(child: _connectionStatus()),
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: _targetSummaryButton(),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    if (narrow) SizedBox(height: 26, child: status),
                     SizedBox(
                       height: 29,
                       child: Row(
                         children: [
-                          if (!compact) ...[
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 184),
-                              child: _connectionStatus(),
-                            ),
-                            VerticalDivider(
-                              width: 17,
-                              indent: 7,
-                              endIndent: 7,
-                              color: colors.hairline,
+                          if (!narrow) ...[
+                            if (bounds.maxWidth >= 1080 &&
+                                !operation &&
+                                file == null)
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 440,
+                                ),
+                                child: status,
+                              )
+                            else
+                              Expanded(flex: 3, child: status),
+                            const VerticalDivider(
+                              width: 12,
+                              indent: 6,
+                              endIndent: 6,
                             ),
                           ],
-                          Expanded(child: build),
-                          if (!compact)
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: _targetSummaryButton(),
+                          ListenableBuilder(
+                            listenable: _buildLog,
+                            builder: (_, _) => Tooltip(
+                              message: "${context.tr('Issues')} · F8",
+                              child: TextButton(
+                                onPressed: () =>
+                                    _openPanel(WorkspacePanelTab.warnings),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: colors.muted,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.error_outline,
+                                      size: 14,
+                                      color: _buildLog.errorCount > 0
+                                          ? Theme.of(context).colorScheme.error
+                                          : colors.muted,
+                                    ),
+                                    Text(
+                                      ' ${_buildLog.errorCount}   ',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    Icon(
+                                      Icons.warning_amber_outlined,
+                                      size: 15,
+                                      color:
+                                          _buildLog.issueCount >
+                                              _buildLog.errorCount
+                                          ? (Theme.of(context).brightness ==
+                                                    Brightness.dark
+                                                ? const Color(0xffedc17c)
+                                                : const Color(0xff855100))
+                                          : colors.muted,
+                                    ),
+                                    Text(
+                                      ' ${_buildLog.issueCount - _buildLog.errorCount}',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          log,
+                          ),
+                          Expanded(
+                            child: ListenableBuilder(
+                              listenable: _editor,
+                              builder: (_, _) => Text(
+                                _editor.selectedPath == null ||
+                                        _activeTool != null
+                                    ? ''
+                                    : [
+                                        _editor.cursorPosition,
+                                        if (bounds.maxWidth >= 950) 'UTF-8',
+                                        if (bounds.maxWidth >= 1100)
+                                          _editor.lineEndings,
+                                      ].join('    '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.right,
+                                style: TextStyle(
+                                  color: colors.muted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const VerticalDivider(
+                            width: 16,
+                            indent: 6,
+                            endIndent: 6,
+                          ),
+                          if (bounds.maxWidth >= 950 && _activeTool == null)
+                            Tooltip(
+                              message: context.tr('Open Simulator Window'),
+                              child: TextButton.icon(
+                                onPressed: _stoppingVM
+                                    ? null
+                                    : _openSimulatorWindow,
+                                style: TextButton.styleFrom(
+                                  foregroundColor: colors.muted,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                  ),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.open_in_new, size: 14),
+                                label: Text(
+                                  context.tr('Simulator'),
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            )
+                          else
+                            _icon(
+                              'Open Simulator Window',
+                              Icons.open_in_new,
+                              _stoppingVM ? null : _openSimulatorWindow,
+                            ),
+                          _icon(
+                            _showPanel
+                                ? 'Hide bottom panel'
+                                : 'Show bottom panel',
+                            Icons.splitscreen_outlined,
+                            _toggleOutput,
+                            selected: _showPanel,
+                          ),
                         ],
                       ),
                     ),
                   ],
-                );
-              },
-            ),
+                ),
+              );
+            },
           ),
         ],
       ),
@@ -2545,26 +3185,20 @@ class _WorkspaceState extends State<Workspace> {
     final console = BuildConsole(
       log: _buildLog,
       summary: inPanel ? null : _buildErrorSummary(),
-      heading: Row(
-        children: [
-          Expanded(
-            child: Text(
+      heading: inPanel
+          ? null
+          : Text(
               context.tr('Build output'),
-              overflow: TextOverflow.ellipsis,
               style: sectionTitle,
+              overflow: TextOverflow.ellipsis,
             ),
-          ),
-          _icon(
-            'Build iOS',
-            Icons.hardware_outlined,
-            _canBuild ? () => _runProject(launch: false) : null,
-            active: _activeBuild == _BuildMode.build,
-          ),
-        ],
-      ),
       onOpenLocation: _openLocation,
     );
-    if (inPanel || _debugProcess == null) return console;
+    return console;
+  }
+
+  Widget _debugView() {
+    final console = _output(inPanel: true);
     return Column(
       children: [
         SizedBox(
@@ -2633,7 +3267,6 @@ class _WorkspaceState extends State<Workspace> {
     IconData icon,
     VoidCallback? action, {
     bool selected = false,
-    String? shortcut,
   }) {
     final colors = GlassPalette.of(context);
     return Semantics(
@@ -2642,7 +3275,7 @@ class _WorkspaceState extends State<Workspace> {
       child: TextButton(
         onPressed: action,
         style: TextButton.styleFrom(
-          foregroundColor: colors.ink,
+          foregroundColor: selected ? colors.ink : colors.muted,
           backgroundColor: selected ? colors.well : null,
           minimumSize: const Size(0, 28),
           visualDensity: VisualDensity.standard,
@@ -2652,21 +3285,23 @@ class _WorkspaceState extends State<Workspace> {
         ),
         child: Row(
           children: [
-            Icon(icon, size: 17, color: colors.muted),
-            const SizedBox(width: 7),
+            if (label != 'Files') ...[
+              Icon(icon, size: 16, color: colors.muted),
+              const SizedBox(width: 7),
+            ],
             Expanded(
               child: Text(
                 context.tr(label),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14),
+                style: TextStyle(
+                  fontSize: label == 'Files' ? 12 : 13,
+                  fontWeight: label == 'Files'
+                      ? FontWeight.w600
+                      : FontWeight.w400,
+                ),
               ),
             ),
-            if (shortcut != null)
-              Text(
-                shortcut,
-                style: TextStyle(fontSize: 11, color: colors.muted),
-              ),
           ],
         ),
       ),
@@ -2674,80 +3309,61 @@ class _WorkspaceState extends State<Workspace> {
   }
 
   Widget _projectSidebar(String root, double width) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 0, 5, 10),
+    final colors = GlassPalette.of(context);
+    return Material(
+      color: colors.toolbar,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Tooltip(
-                  message: context.tr('Open project launcher'),
-                  child: OutlinedButton.icon(
-                    onPressed: _controlsAvailable ? _returnToLauncher : null,
-                    icon: const Icon(Icons.folder_outlined, size: 17),
-                    style: OutlinedButton.styleFrom(
-                      alignment: Alignment.centerLeft,
-                      backgroundColor: Colors.transparent,
-                      side: BorderSide.none,
-                      padding: const EdgeInsets.symmetric(horizontal: 7),
-                      minimumSize: const Size(0, 32),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    label: Text(
-                      _baseName(root),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+          Container(
+            padding: EdgeInsets.only(
+              left: width >= 200 ? 10 : 3,
+              right: width >= 200 ? 6 : 0,
+            ),
+            height: 41,
+            child: Row(
+              children: [
+                Expanded(
+                  child: _navigationItem(
+                    'Files',
+                    Icons.file_copy_outlined,
+                    () => _showSidebarTab(0),
                   ),
                 ),
-              ),
-              _menuButton(),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Column(
-            spacing: 4,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _navigationItem(
-                'Search',
-                Icons.search_rounded,
-                () => _showSidebarTab(1),
-                selected: _sidebarIndex == 1,
-                shortcut: width >= 176 ? 'Ctrl+K' : null,
-              ),
-              _navigationItem(
-                'Files',
-                Icons.description_outlined,
-                () => _showSidebarTab(0),
-                selected: _sidebarIndex == 0 && _activeTool == null,
-              ),
-              for (final tool in _WorkspaceTool.values)
-                _navigationItem(
-                  tool.label,
-                  tool.icon,
-                  () => _openTool(tool),
-                  selected: _activeTool == tool,
+                KeyedSubtree(
+                  key: const ValueKey('workspace-nav-Search'),
+                  child: _icon(
+                    'Search',
+                    Icons.search,
+                    () => _showSidebarTab(1),
+                    selected: _sidebarIndex == 1,
+                  ),
                 ),
-            ],
+                if (width >= 170)
+                  _icon(
+                    'Dependencies',
+                    Icons.inventory_2_outlined,
+                    () => _openPanel(WorkspacePanelTab.dependencies),
+                  ),
+                _icon(
+                  'Project settings',
+                  Icons.tune,
+                  _controlsAvailable ? _configureProject : null,
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: 14),
           Expanded(
             child: IndexedStack(
               index: _sidebarIndex,
               children: [
                 ListenableBuilder(
                   listenable: _editor,
-                  builder: (context, _) => ProjectTree(
+                  builder: (_, _) => ProjectTree(
                     root: root,
                     selected: _editor.selectedPath,
                     onOpen: _openFile,
+                    filterFocus: _filterFocus,
                     compact: true,
                   ),
                 ),
@@ -2769,40 +3385,107 @@ class _WorkspaceState extends State<Workspace> {
               ],
             ),
           ),
+          const SizedBox(height: 4),
+          for (final tool in _WorkspaceTool.values)
+            _navigationItem(
+              tool.label,
+              tool.icon,
+              () => _openTool(tool),
+              selected: _activeTool == tool,
+            ),
+          const SizedBox(height: 4),
         ],
       ),
     );
   }
 
-  Widget _divider({
-    required bool vertical,
-    required ValueChanged<double> move,
-    bool rule = true,
-  }) {
-    final color = GlassPalette.of(context).hairline;
-    return MouseRegion(
-      cursor: vertical
-          ? SystemMouseCursors.resizeColumn
-          : SystemMouseCursors.resizeRow,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onHorizontalDragUpdate: vertical ? (d) => move(d.delta.dx) : null,
-        onVerticalDragUpdate: vertical ? null : (d) => move(d.delta.dy),
-        child: SizedBox(
-          width: vertical ? 5 : null,
-          height: vertical ? null : 5,
-          child: rule
-              ? Center(
-                  child: ColoredBox(
-                    color: color,
-                    child: SizedBox(
-                      width: vertical ? 1 : double.infinity,
-                      height: vertical ? double.infinity : 1,
+  Widget _studioRight(String root) {
+    final colors = GlassPalette.of(context);
+    return Material(
+      color: colors.backdrop,
+      child: Column(
+        children: [
+          Container(
+            height: 41,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            decoration: BoxDecoration(
+              color: colors.backdrop,
+              border: Border(bottom: BorderSide(color: colors.hairline)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final (label, preview) in [
+                          ('Preview', true),
+                          ('Inspector', false),
+                        ])
+                          TextButton(
+                            onPressed: () => setState(() {
+                              _explicitRight = true;
+                              _showCanvas = preview;
+                              _showInspector = !preview;
+                            }),
+                            style: studioTabStyle(
+                              colors,
+                              selected: preview == _showCanvas,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (preview) ...[
+                                  const Icon(
+                                    Icons.phone_iphone_outlined,
+                                    size: 15,
+                                  ),
+                                  const SizedBox(width: 5),
+                                ],
+                                Text(
+                                  context.tr(label),
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: preview == _showCanvas
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                )
-              : null,
-        ),
+                ),
+                _icon(
+                  'Show simulator',
+                  Icons.open_in_new,
+                  _stoppingVM ? null : _openSimulatorWindow,
+                ),
+                _icon(
+                  'Close',
+                  Icons.close,
+                  () => setState(() {
+                    _showCanvas = false;
+                    _showInspector = false;
+                  }),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _showCanvas
+                ? WorkspaceCanvas(
+                    deviceLabel: _currentSimulatorLabel,
+                    root: root,
+                    editor: _editor,
+                    device: _device ?? _lastRunDevice,
+                  )
+                : FileInspector(root: root, editor: _editor),
+          ),
+        ],
       ),
     );
   }
@@ -2812,37 +3495,7 @@ class _WorkspaceState extends State<Workspace> {
       index: _activeTool == null ? 0 : _activeTool!.index + 1,
       sizing: StackFit.expand,
       children: [
-        ExcludeFocus(
-          excluding: _activeTool != null,
-          child: LayoutBuilder(
-            builder: (_, area) => Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: editor),
-                if (_showCanvas) ...[
-                  _divider(
-                    vertical: true,
-                    move: (dx) => setState(
-                      () => _canvasFraction =
-                          (_canvasFraction - dx / area.maxWidth).clamp(
-                            .28,
-                            .65,
-                          ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: area.maxWidth * _canvasFraction,
-                    child: WorkspaceCanvas(
-                      root: root,
-                      editor: _editor,
-                      device: _device ?? _lastRunDevice,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
+        ExcludeFocus(excluding: _activeTool != null, child: editor),
         ExcludeFocus(
           excluding: _activeTool != _WorkspaceTool.builds,
           child: _toolTabs.contains(_WorkspaceTool.builds)
@@ -2858,137 +3511,179 @@ class _WorkspaceState extends State<Workspace> {
       ],
     );
     final tab = _panelTab;
-    // Keep the main pane at the same tree position when the panel opens.
     return LayoutBuilder(
-      builder: (context, bounds) => Column(
-        children: [
-          Expanded(child: primary),
-          if (tab != null)
-            TweenAnimationBuilder<double>(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              tween: Tween(begin: 0, end: _showPanel ? 1 : 0),
-              builder: (_, progress, child) => Offstage(
-                offstage: progress == 0 && !_showPanel,
-                child: ClipRect(
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    heightFactor: progress,
-                    child: child,
+      builder: (context, bounds) {
+        final maxHeight = (bounds.maxHeight - 104).clamp(
+          100.0,
+          bounds.maxHeight,
+        );
+        final minHeight = (tab == WorkspacePanelTab.debug ? 175.0 : 138.0)
+            .clamp(0.0, maxHeight);
+        final height =
+            (_panelHeight ??
+                    (tab == WorkspacePanelTab.dependencies
+                        ? 320.0
+                        : tab == WorkspacePanelTab.debug
+                        ? 255.0
+                        : (bounds.maxHeight * .23).clamp(168.0, 260.0)))
+                .clamp(minHeight, maxHeight);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _documentTabs(),
+            Expanded(child: primary),
+            if (tab != null)
+              Offstage(
+                offstage: !_showPanel,
+                child: SizedBox(
+                  key: const ValueKey('workspace-bottom-panel'),
+                  height: height,
+                  child: ExcludeFocus(
+                    excluding: !_showPanel,
+                    child: Column(
+                      children: [
+                        StudioDivider(
+                          key: const ValueKey('studio-resize-output'),
+                          vertical: false,
+                          move: (dy) => setState(
+                            () => _panelHeight = (height - dy).clamp(
+                              minHeight,
+                              maxHeight,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: WorkspacePanel(
+                            root: root,
+                            xcodeTarget: _flutter ? null : _target.text.trim(),
+                            flutter: _flutter,
+                            tab: tab,
+                            visible: _showPanel,
+                            log: _buildLog,
+                            output: _output(inPanel: true),
+                            debug: _debugProcess == null ? null : _debugView(),
+                            onOpenLocation: _openLocation,
+                            onSelect: _openPanel,
+                            onClose: _hidePanel,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-              child: SizedBox(
-                key: const ValueKey('workspace-bottom-panel'),
-                height: bounds.maxHeight * .5,
-                child: ExcludeFocus(
-                  excluding: !_showPanel,
-                  child: WorkspacePanel(
-                    root: root,
-                    xcodeTarget: _flutter ? null : _target.text.trim(),
-                    flutter: _flutter,
-                    tab: tab,
-                    visible: _showPanel,
-                    log: _buildLog,
-                    output: _output(inPanel: true),
-                    onOpenLocation: _openLocation,
-                    onSelect: _openPanel,
-                    onClose: _hidePanel,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
+          ],
+        );
+      },
     );
   }
 
   Widget _workspaceArea(String root, BoxConstraints bounds) {
     final width = bounds.maxWidth;
-    final left = (_navigatorFraction * width).clamp(
-      width < 560 ? 132.0 : 155.0,
-      width < 560 ? 165.0 : 286.0,
-    );
-    final right = (_inspectorFraction * width).clamp(
-      width < 560 ? 96.0 : 126.0,
-      320.0,
-    );
     final colors = GlassPalette.of(context);
+    final rightOpen =
+        (_showCanvas || _showInspector) &&
+        _activeTool == null &&
+        (_explicitRight || width >= 900);
+    final showLeft = _showFiles && (!rightOpen || width >= 900);
+    final minLeft = width < 560 ? 132.0 : 175.0;
+    final maxLeft = width < 560 ? 150.0 : (width * .30).clamp(175.0, 360.0);
+    final left = (_leftWidth ?? width / 6).clamp(minLeft, maxLeft);
+    final remaining = width - (showLeft ? left + 5 : 0);
+    final maxRight = (remaining - 335).clamp(250.0, width);
+    final right = (_rightWidth ?? width * .255).clamp(250.0, maxRight);
+    final overlay = rightOpen && remaining < 585;
     final editor = ProjectEditor(
       controller: _editor,
       showTabs: false,
+      projectLabel: showLeft && _sidebarIndex == 0 ? null : _baseName(root),
       saveEnabled: !_packingSource,
       diagnostics: _lastBuildSucceeded == false && !_startingBuild
           ? _buildLog
           : null,
       diagnosticsCapturedAt: _buildStartedAt,
     );
+    final corners = BorderRadius.circular(9);
     return Material(
-      color: colors.backdrop,
+      color: colors.toolbar,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _workspaceTitle(_showFiles ? left + 5 : 108),
-          if (_showMenus)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: _workspaceMenus(),
-            ),
+          _studioTitle(root, width),
           Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (_showFiles) ...[
-                  SizedBox(width: left, child: _projectSidebar(root, left)),
-                  _divider(
-                    vertical: true,
-                    rule: false,
-                    move: (dx) => setState(
-                      () => _navigatorFraction = ((left + dx) / width).clamp(
-                        .12,
-                        .32,
+            child: Padding(
+              padding: EdgeInsets.only(left: showLeft ? 0 : 8, right: 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Offstage(
+                    offstage: !showLeft,
+                    child: SizedBox(
+                      width: left,
+                      child: ExcludeFocus(
+                        excluding: !showLeft,
+                        child: _projectSidebar(root, left),
                       ),
                     ),
                   ),
-                ] else
-                  const SizedBox(width: 6),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 7),
-                    child: Material(
-                      color: colors.surface,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: const BorderRadius.vertical(
-                          top: Radius.circular(9),
+                  if (showLeft)
+                    StudioDivider(
+                      vertical: true,
+                      showLine: false,
+                      move: (dx) => setState(
+                        () => _leftWidth = (left + dx).clamp(minLeft, maxLeft),
+                      ),
+                    ),
+                  Expanded(
+                    key: const ValueKey('studio-center'),
+                    child: ClipRRect(
+                      borderRadius: corners,
+                      child: DecoratedBox(
+                        position: DecorationPosition.foreground,
+                        decoration: BoxDecoration(
+                          borderRadius: corners,
+                          border: Border.all(color: colors.hairline),
                         ),
-                        side: BorderSide(color: colors.hairline),
+                        child: Material(
+                          color: colors.surface,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(
+                                    child: ExcludeFocus(
+                                      excluding: overlay,
+                                      child: _workspaceContent(root, editor),
+                                    ),
+                                  ),
+                                  if (rightOpen && !overlay) ...[
+                                    StudioDivider(
+                                      vertical: true,
+                                      move: (dx) => setState(
+                                        () => _rightWidth = (right - dx).clamp(
+                                          250.0,
+                                          maxRight,
+                                        ),
+                                      ),
+                                    ),
+                                    SizedBox(
+                                      width: right,
+                                      child: _studioRight(root),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (overlay) _studioRight(root),
+                            ],
+                          ),
+                        ),
                       ),
-                      clipBehavior: Clip.antiAlias,
-                      child: _workspaceContent(root, editor),
-                    ),
-                  ),
-                ),
-                if (_showInspector && _activeTool == null) ...[
-                  _divider(
-                    vertical: true,
-                    move: (dx) => setState(
-                      () => _inspectorFraction = ((right - dx) / width).clamp(
-                        .12,
-                        .32,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: right,
-                    child: ColoredBox(
-                      color: colors.panelSolid,
-                      child: FileInspector(root: root, editor: _editor),
                     ),
                   ),
                 ],
-              ],
+              ),
             ),
           ),
         ],
@@ -3005,11 +3700,19 @@ class _WorkspaceState extends State<Workspace> {
           ? _launcher()
           : CallbackShortcuts(
               bindings: {
-                const SingleActivator(LogicalKeyboardKey.f10): () =>
-                    _toggleMenus(openFirst: true),
-                if (_showMenus)
+                if (_canBuild && !_flutter)
+                  const SingleActivator(LogicalKeyboardKey.f5): () =>
+                      _runProject(launch: true, debug: true),
+                const SingleActivator(LogicalKeyboardKey.f8): _nextIssue,
+                const SingleActivator(LogicalKeyboardKey.f10): _toggleMenus,
+                const SingleActivator(LogicalKeyboardKey.f11):
+                    _toggleFullscreen,
+                if (widget.fullscreen)
                   const SingleActivator(LogicalKeyboardKey.escape):
-                      _dismissMenus,
+                      _toggleFullscreen,
+                if (_controlsAvailable)
+                  const SingleActivator(LogicalKeyboardKey.keyO, control: true):
+                      _chooseProject,
                 const SingleActivator(
                   LogicalKeyboardKey.comma,
                   control: true,
@@ -3020,17 +3723,14 @@ class _WorkspaceState extends State<Workspace> {
                   control: true,
                   shift: true,
                 ): _saveAll,
-                const SingleActivator(
-                  LogicalKeyboardKey.digit0,
-                  control: true,
-                ): () =>
-                    setState(() => _showFiles = !_showFiles),
+                const SingleActivator(LogicalKeyboardKey.digit0, control: true):
+                    _toggleNavigator,
                 const SingleActivator(
                   LogicalKeyboardKey.digit0,
                   control: true,
                   alt: true,
                 ): () =>
-                    setState(() => _showInspector = !_showInspector),
+                    _toggleRight(inspector: true),
                 const SingleActivator(
                   LogicalKeyboardKey.keyY,
                   control: true,
@@ -3042,6 +3742,8 @@ class _WorkspaceState extends State<Workspace> {
                   shift: true,
                 ): () =>
                     _showSidebarTab(1),
+                const SingleActivator(LogicalKeyboardKey.keyP, control: true):
+                    _quickOpen,
                 const SingleActivator(
                   LogicalKeyboardKey.keyK,
                   control: true,
@@ -3074,7 +3776,7 @@ class _WorkspaceState extends State<Workspace> {
                       child: LayoutBuilder(
                         builder: (context, c) {
                           final w = c.maxWidth < 355 ? 355.0 : c.maxWidth;
-                          final h = c.maxHeight < 336 ? 336.0 : c.maxHeight;
+                          final h = c.maxHeight < 370 ? 370.0 : c.maxHeight;
                           final area = SizedBox(
                             width: w,
                             height: h,

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'appearance.dart';
 import 'language.dart';
 import 'pome_cli.dart';
 import 'project_editor.dart';
@@ -15,9 +16,11 @@ class WorkspaceCanvas extends StatefulWidget {
     required this.root,
     required this.editor,
     required this.device,
+    required this.deviceLabel,
   });
   final String root;
   final String? device;
+  final String deviceLabel;
   final ProjectEditorController editor;
   @override
   State<WorkspaceCanvas> createState() => _WorkspaceCanvasState();
@@ -130,37 +133,39 @@ class _WorkspaceCanvasState extends State<WorkspaceCanvas> {
     }
   }
 
+  void _toggleLive() {
+    _live = !_live;
+    _error = null;
+    _schedule();
+  }
+
   @override
   Widget build(BuildContext context) {
     final swift = _source != null;
+    final colors = GlassPalette.of(context);
+    final playing = _live && (!swift || _streamDevice != null);
     return Column(
       children: [
         SizedBox(
-          height: 32,
+          height: 36,
           child: Row(
             children: [
-              const SizedBox(width: 7),
-              const Icon(Icons.push_pin_outlined, size: 13),
-              const SizedBox(width: 5),
+              const SizedBox(width: 12),
+              Icon(Icons.phone_iphone_outlined, size: 15, color: colors.muted),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  swift ? _path!.split('/').last : context.tr('Simulator'),
+                  widget.deviceLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11),
+                  style: TextStyle(fontSize: 12, color: colors.muted),
                 ),
               ),
-              if (swift)
+              if (_live)
                 IconButton(
-                  tooltip: context.tr(
-                    _live ? 'Pause previews' : 'Resume previews',
-                  ),
-                  padding: EdgeInsets.zero,
-                  onPressed: () {
-                    setState(() => _live = !_live);
-                    _schedule();
-                  },
-                  icon: Icon(_live ? Icons.pause : Icons.play_arrow, size: 16),
+                  tooltip: context.tr('Pause previews'),
+                  onPressed: _toggleLive,
+                  icon: const Icon(Icons.pause, size: 16),
                 ),
             ],
           ),
@@ -168,32 +173,130 @@ class _WorkspaceCanvasState extends State<WorkspaceCanvas> {
         if (_building) const LinearProgressIndicator(minHeight: 2),
         Expanded(
           child: _error != null
-              ? SingleChildScrollView(
-                  padding: const EdgeInsets.all(10),
-                  child: SelectableText(
-                    _error!,
-                    style: const TextStyle(
-                      fontFamily: 'Consolas',
-                      fontSize: 11,
+              ? ListView(
+                  padding: const EdgeInsets.all(12),
+                  children: [
+                    TextButton.icon(
+                      onPressed: () {
+                        _live = false;
+                        _toggleLive();
+                      },
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: Text(context.tr('Resume previews')),
                     ),
-                  ),
+                    SelectableText(
+                      _error!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontFamily: 'Consolas',
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ],
                 )
-              : !swift || (_live && _streamDevice != null)
+              : playing
               ? SimulatorViewer(
                   key: ValueKey(_streamDevice ?? widget.device),
                   device: _streamDevice ?? widget.device ?? '',
                   embedded: true,
                 )
-              : Center(
-                  child: Text(
-                    context.tr(
-                      _building ? 'Building preview…' : 'Preview paused',
+              : CustomPaint(
+                  painter: _PreviewGrid(colors.muted.withValues(alpha: .13)),
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: AspectRatio(
+                        aspectRatio: .49,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(30),
+                            border: Border.all(
+                              color: colors.hairline,
+                              width: 2,
+                            ),
+                            color: colors.surface,
+                          ),
+                          child: Center(
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    swift
+                                        ? Icons.code_rounded
+                                        : Icons.phone_iphone_outlined,
+                                    size: 26,
+                                    color: colors.muted,
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    context.tr(
+                                      _live
+                                          ? 'Building preview…'
+                                          : swift
+                                          ? 'Preview paused'
+                                          : 'Open a Swift file to preview it.',
+                                    ),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: colors.muted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  if (!_live)
+                                    TextButton(
+                                      onPressed: _toggleLive,
+                                      child: Text(
+                                        context.tr(
+                                          swift
+                                              ? 'Resume previews'
+                                              : 'Show simulator',
+                                        ),
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(fontSize: 12),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                    style: const TextStyle(fontSize: 12),
                   ),
                 ),
         ),
+        if (swift)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
+            child: Text(
+              _path!.split('/').last,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: colors.muted),
+            ),
+          ),
       ],
     );
   }
+}
+
+class _PreviewGrid extends CustomPainter {
+  const _PreviewGrid(this.color);
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    for (double y = 9; y < size.height; y += 18) {
+      for (double x = 9; x < size.width; x += 18) {
+        canvas.drawCircle(Offset(x, y), .8, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PreviewGrid old) => old.color != color;
 }

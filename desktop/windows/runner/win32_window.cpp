@@ -94,15 +94,12 @@ LRESULT CaptionHitTest(HWND window, LPARAM position) {
   if (!can_maximize) {
     return HTCLIENT;  // Flutter hit-tests the launcher background and overlays.
   }
-  if (GetPropW(window, L"PomeWorkspaceToolbar")) {
-    // WorkspaceWindowControls places maximize in the second 22-wide slot.
-    if (point.x >= Scale(32, scale) && point.x < Scale(54, scale) &&
-        point.y >= Scale(7, scale) && point.y < Scale(35, scale)) {
-      return HTMAXBUTTON;
-    }
-    return HTCLIENT;
-  }
-  if (from_right > Scale(kCaptionButtonWidth * kCaptionButtonCount, scale)) {
+  // The colored controls are Flutter buttons. Never steal pointer input
+  // from the theme or layout toggles on the right of that toolbar.
+  const bool workspace = GetPropW(window, L"PomeWorkspaceToolbar") != nullptr;
+  if (workspace && !GetPropW(window, L"PomeWindowsButtons")) return HTCLIENT;
+  if (!workspace &&
+      from_right > Scale(kCaptionButtonWidth * kCaptionButtonCount, scale)) {
     return HTCAPTION;
   }
   if (can_maximize && from_right > Scale(kCaptionButtonWidth, scale) &&

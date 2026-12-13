@@ -113,8 +113,12 @@ class ProjectLauncher extends StatelessWidget {
     return TextButton(
       onPressed: busy ? null : callback,
       style: TextButton.styleFrom(
-        backgroundColor: colors.well,
-        foregroundColor: colors.ink,
+        backgroundColor: label == 'Open Existing Project…'
+            ? colors.accent
+            : colors.well,
+        foregroundColor: label == 'Open Existing Project…'
+            ? colors.onAccent
+            : colors.ink,
         disabledForegroundColor: colors.muted,
         minimumSize: const Size(0, 38),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -168,9 +172,9 @@ class ProjectLauncher extends StatelessWidget {
               children: [
                 _action(
                   context,
-                  Icons.add_box_outlined,
-                  'Create New Project…',
-                  onCreate,
+                  Icons.folder_open_outlined,
+                  'Open Existing Project…',
+                  onBrowse,
                 ),
                 const SizedBox(height: 7),
                 _action(
@@ -182,9 +186,9 @@ class ProjectLauncher extends StatelessWidget {
                 const SizedBox(height: 7),
                 _action(
                   context,
-                  Icons.folder_open_outlined,
-                  'Open Existing Project…',
-                  onBrowse,
+                  Icons.add_box_outlined,
+                  'Create New Project…',
+                  onCreate,
                 ),
               ],
             ),

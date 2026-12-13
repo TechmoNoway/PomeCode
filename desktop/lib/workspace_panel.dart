@@ -4,13 +4,15 @@ import 'appearance.dart';
 import 'build_log.dart';
 import 'dependencies_panel.dart';
 import 'language.dart';
+import 'studio_controls.dart';
 import 'workspace_navigators.dart';
 import 'workspace_terminal.dart';
 
 enum WorkspacePanelTab {
-  warnings('Warnings', Icons.warning_amber_rounded),
   output('Output', Icons.subject_rounded),
+  warnings('Issues', Icons.warning_amber_rounded),
   terminal('Terminal', Icons.terminal_rounded),
+  debug('Debug area', Icons.bug_report_outlined),
   dependencies('Dependencies', Icons.inventory_2_outlined);
 
   const WorkspacePanelTab(this.label, this.icon);
@@ -29,6 +31,7 @@ class WorkspacePanel extends StatelessWidget {
     required this.visible,
     required this.log,
     required this.output,
+    required this.debug,
     required this.onOpenLocation,
     required this.onSelect,
     required this.onClose,
@@ -41,6 +44,7 @@ class WorkspacePanel extends StatelessWidget {
   final bool visible;
   final BuildLog log;
   final Widget output;
+  final Widget? debug;
   final ValueChanged<BuildLogEntry> onOpenLocation;
   final ValueChanged<WorkspacePanelTab> onSelect;
   final VoidCallback onClose;
@@ -50,13 +54,12 @@ class WorkspacePanel extends StatelessWidget {
     final colors = GlassPalette.of(context);
     final terminal = tab == WorkspacePanelTab.terminal;
     return Material(
-      color: colors.panelSolid,
+      color: colors.surface,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Divider(height: 1, color: colors.hairline),
           ColoredBox(
-            color: colors.toolbar,
+            color: colors.surface,
             child: SizedBox(
               height: 36,
               child: Padding(
@@ -72,11 +75,13 @@ class WorkspacePanel extends StatelessWidget {
                             child: Row(
                               children: [
                                 for (final item in WorkspacePanelTab.values)
-                                  _tabButton(
-                                    context,
-                                    item,
-                                    bounds.maxWidth < 390,
-                                  ),
+                                  if (item != WorkspacePanelTab.debug ||
+                                      debug != null)
+                                    _tabButton(
+                                      context,
+                                      item,
+                                      bounds.maxWidth < 390,
+                                    ),
                               ],
                             ),
                           ),
@@ -98,7 +103,7 @@ class WorkspacePanel extends StatelessWidget {
               ),
             ),
           ),
-          Divider(height: 1, color: colors.hairline),
+
           Expanded(
             child: Stack(
               fit: StackFit.expand,
@@ -110,6 +115,7 @@ class WorkspacePanel extends StatelessWidget {
                       onOpen: onOpenLocation,
                     ),
                     WorkspacePanelTab.output => output,
+                    WorkspacePanelTab.debug => debug ?? output,
                     WorkspacePanelTab.dependencies => DependenciesPanel(
                       root: root,
                       flutter: flutter,
@@ -147,36 +153,40 @@ class WorkspacePanel extends StatelessWidget {
     final count = item == WorkspacePanelTab.warnings ? log.issueCount : 0;
     return Semantics(
       selected: selected,
-      child: TextButton(
-        key: ValueKey('workspace-panel-${item.name}'),
-        style: TextButton.styleFrom(
-          foregroundColor: selected ? colors.ink : colors.muted,
-          backgroundColor: selected ? colors.well : null,
-          minimumSize: const Size(0, 26),
-          padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 9),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          visualDensity: VisualDensity.compact,
-        ),
-        onPressed: () => onSelect(item),
-        child: Tooltip(
-          message: label,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(item.icon, size: 15),
-              if (!compact) ...[
-                const SizedBox(width: 6),
-                Text(label, style: const TextStyle(fontSize: 12)),
+      child: Center(
+        child: TextButton(
+          key: ValueKey('workspace-panel-${item.name}'),
+          style: studioTabStyle(colors, selected: selected, compact: compact),
+          onPressed: () => onSelect(item),
+          child: Tooltip(
+            message: label,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (compact)
+                  Icon(item.icon, size: 15)
+                else
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    ),
+                  ),
+                if (count > 0) ...[
+                  const SizedBox(width: 5),
+                  Text(
+                    count > 99 ? '99+' : '$count',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: log.errorCount > 0
+                          ? Theme.of(context).colorScheme.error
+                          : colors.accent,
+                    ),
+                  ),
+                ],
               ],
-              if (count > 0) ...[
-                const SizedBox(width: 5),
-                Text(
-                  count > 99 ? '99+' : '$count',
-                  style: const TextStyle(fontSize: 11),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ),

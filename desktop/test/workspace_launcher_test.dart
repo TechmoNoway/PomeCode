@@ -61,8 +61,45 @@ void main() {
       ),
       'name: unsaved_project\n',
     );
-    final home = find.widgetWithText(OutlinedButton, 'test-project');
-    expect(find.byTooltip('Open project launcher'), findsOneWidget);
+    final other = Directory('${fixture.path}${separator}other')..createSync();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      filePickerChannel,
+      (call) async => other.path,
+    );
+    await tester.tap(find.byKey(const ValueKey('workspace-menu')));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Open Project…'));
+      // MenuAnchor dispatches the command after closing its overlay.
+      await tester.pumpAndSettle();
+      for (
+        var attempt = 0;
+        attempt < 100 && find.byType(AlertDialog).evaluate().isEmpty;
+        attempt++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pumpAndSettle();
+      }
+      expect(
+        find.text('Save changes before closing the project?'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    });
+    await tester.pumpAndSettle();
+    expect(editor.openText('pubspec.yaml'), 'name: unsaved_project\n');
+    final home = find.byTooltip('Close workspace');
+    expect(home, findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('caption-Close workspace')),
+          )
+          .onPressed,
+      isNotNull,
+    );
     await tester.tap(home);
     await tester.pumpAndSettle();
     expect(

@@ -17,6 +17,7 @@ constexpr char kWindowChannel[] = "pomecode/window";
 constexpr wchar_t kPreferencesKey[] = L"Software\\PomeCode";
 constexpr const char* kAppearanceNames[] = {"light", "dark", "system"};
 constexpr const char* kLanguageNames[] = {"en", "vi"};
+constexpr const char* kControlNames[] = {"lights", "windows"};
 constexpr const char* kMaterialNames[] = {"acrylic", "solid"};
 
 struct Preference {
@@ -34,6 +35,8 @@ const Preference kPreferences[] = {
      RegisterWindowMessageW(L"PomeCode.AppearanceChanged"), kAppearanceNames, ARRAYSIZE(kAppearanceNames)},
     {L"Language", "getLanguage", "setLanguage", "languageChanged",
      RegisterWindowMessageW(L"PomeCode.LanguageChanged"), kLanguageNames, ARRAYSIZE(kLanguageNames)},
+    {L"WindowControls", "getWindowControls", "setWindowControls", "windowControlsChanged",
+     RegisterWindowMessageW(L"PomeCode.WindowControlsChanged"), kControlNames, ARRAYSIZE(kControlNames)},
     {L"Material", "getMaterial", "setMaterial", "materialChanged",
      RegisterWindowMessageW(L"PomeCode.MaterialChanged"), kMaterialNames, ARRAYSIZE(kMaterialNames)},
     {L"AcrylicTransparency", "getTransparency", "setTransparency", "transparencyChanged",
@@ -235,6 +238,8 @@ bool FlutterWindow::OnCreate() {
     }
     if (method == "setLauncherMode" && !simulator_window_) {
       const auto* launcher = std::get_if<bool>(call.arguments());
+      if (launcher && *launcher) SetFullscreen(false);
+      SyncCaptionButtons();
       if (!launcher || !SetLauncherMode(*launcher)) {
         result->Error("launcher_mode", "Could not switch the window mode.");
       } else {
@@ -270,6 +275,14 @@ bool FlutterWindow::OnCreate() {
       }
       return;
     }
+    if (method == "toggleFullscreen" && !simulator_window_) {
+      if (GetPropW(GetHandle(), L"PomeWorkspaceToolbar") && SetFullscreen(!fullscreen_)) {
+        result->Success();
+      } else {
+        result->Error("fullscreen", "Could not switch the window mode.");
+      }
+      return;
+    }
     WPARAM command;
     if (method == "minimize") {
       command = SC_MINIMIZE;
@@ -297,6 +310,52 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+// Only reserve a native Snap Layouts hit target when the matching button is drawn.
+void FlutterWindow::SyncCaptionButtons() {
+  if (simulator_window_) return;
+  for (const auto& pref : kPreferences) {
+    if (pref.values != kControlNames) continue;
+    if (std::get<std::string>(ReadPreference(pref)) == "windows" && !fullscreen_) {
+      SetPropW(GetHandle(), L"PomeWindowsButtons", reinterpret_cast<HANDLE>(1));
+    } else {
+      RemovePropW(GetHandle(), L"PomeWindowsButtons");
+    }
+    break;
+  }
+}
+
+bool FlutterWindow::SetFullscreen(bool enabled) {
+  if (enabled == fullscreen_) return true;
+  const HWND window = GetHandle();
+  constexpr UINT flags = SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOZORDER;
+  if (enabled) {
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    saved_placement_.length = sizeof(saved_placement_);
+    if (!GetWindowPlacement(window, &saved_placement_) ||
+        !GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+                        &monitor)) return false;
+    if (IsZoomed(window)) ShowWindow(window, SW_RESTORE);
+    saved_style_ = GetWindowLongPtr(window, GWL_STYLE);
+    const RECT& bounds = monitor.rcMonitor;
+    fullscreen_ = true;
+    SetWindowLongPtr(window, GWL_STYLE, (saved_style_ & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
+    if (!SetWindowPos(window, nullptr, bounds.left, bounds.top,
+                      bounds.right - bounds.left, bounds.bottom - bounds.top, flags)) {
+      SetFullscreen(false);
+      return false;
+    }
+  } else {
+    fullscreen_ = false;
+    SetWindowLongPtr(window, GWL_STYLE, saved_style_);
+    SetWindowPos(window, nullptr, 0, 0, 0, 0, flags | SWP_NOMOVE | SWP_NOSIZE);
+    SetWindowPlacement(window, &saved_placement_);
+  }
+  SyncCaptionButtons();
+  SendWindowEvent("fullscreenChanged", flutter::EncodableValue(fullscreen_));
+  return true;
+}
+
 void FlutterWindow::OnDestroy() {
   simulator_video_.reset();
   if (flutter_controller_) {
@@ -312,10 +371,18 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               LPARAM const lparam) noexcept {
   for (const auto& pref : kPreferences) {
     if (pref.message != 0 && message == pref.message) {
+      if (pref.values == kControlNames) {
+        SetFullscreen(false);
+        SyncCaptionButtons();
+      }
       SendWindowEvent(pref.event, ReadPreference(pref));
       return 0;
     }
   }
+  if (fullscreen_ && message == WM_NCCALCSIZE) return 0;
+  if (fullscreen_ && message == WM_SYSCOMMAND &&
+      ((wparam & 0xfff0) == SC_MAXIMIZE || (wparam & 0xfff0) == SC_MOVE ||
+       (wparam & 0xfff0) == SC_SIZE)) return 0;
   if (message == WM_SIZE && wparam != SIZE_MINIMIZED) {
     const bool maximized = wparam == SIZE_MAXIMIZED;
     if (maximized != maximized_) {

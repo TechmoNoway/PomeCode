@@ -34,14 +34,14 @@ class SourceBuffer extends TextEditingController {
       final word = token[0]!;
       final first = word.codeUnitAt(0);
       final color = word.startsWith('/')
-          ? (dark ? 0xff899287 : 0xff60715a)
+          ? (dark ? 0xff909198 : 0xff67686e)
           : word.startsWith('"')
-          ? (dark ? 0xffff8279 : 0xffaa3038)
+          ? (dark ? 0xfff0b49c : 0xffa43c22)
           : first >= 65 && first <= 90
-          ? (dark ? 0xff8ed6dc : 0xff006f77)
+          ? (dark ? 0xff89cdc6 : 0xff056a70)
           : first >= 48 && first <= 57
-          ? (dark ? 0xffdbc780 : 0xff826500)
-          : (dark ? 0xffe888c4 : 0xffa12882);
+          ? (dark ? 0xfff3ca90 : 0xff944900)
+          : (dark ? 0xffd3a6fd : 0xff8539a9);
       spans.add(
         TextSpan(
           text: word,
@@ -163,4 +163,46 @@ class SourceLineNumbers extends CustomPainter {
 
   @override
   bool shouldRepaint(SourceLineNumbers old) => true;
+}
+
+/// Use the same rendered caret as the gutter so wrapped lines stay aligned.
+class CurrentLineHighlight extends CustomPainter {
+  CurrentLineHighlight(
+    this.editable,
+    this.selection,
+    ScrollController scroll,
+    this.color,
+  ) : super(repaint: scroll);
+  final RenderEditable? Function() editable;
+  final TextSelection selection;
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final render = editable();
+    if (render == null ||
+        !render.hasSize ||
+        !selection.isValid ||
+        !selection.isCollapsed) {
+      return;
+    }
+    final rect = render.getLocalRectForCaret(selection.extent);
+    final line = Rect.fromLTWH(
+      0,
+      rect.center.dy - render.preferredLineHeight / 2,
+      size.width,
+      render.preferredLineHeight,
+    );
+    if (line.overlaps(Offset.zero & size)) {
+      canvas.drawRect(
+        line.intersect(Offset.zero & size),
+        Paint()..color = color,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(CurrentLineHighlight old) =>
+      old.selection != selection ||
+      old.color != color ||
+      old.editable != editable;
 }

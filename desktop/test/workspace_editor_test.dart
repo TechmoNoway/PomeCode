@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pomecode_desktop/build_console.dart';
@@ -33,7 +34,11 @@ void main() {
     File('${project.path}${separator}Podfile.lock')
         .writeAsStringSync('PODS:\n  - LocalPod (7.2.1)\n');
     final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(windowChannel, (_) async => false);
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(windowChannel, (call) async {
+      calls.add(call.method);
+      return call.method == 'configureBackdrop' ? false : null;
+    });
     messenger.setMockMethodCallHandler(
       filePickerChannel,
       (call) async => call.method == 'choose' ? project.path : null,
@@ -82,8 +87,6 @@ void main() {
     await tester.tap(find.text('Files'));
     await tester.pumpAndSettle();
     expect(tester.state(find.byType(ProjectTree)), same(tree));
-    await tester.tap(find.byTooltip('Workspace actions'));
-    await tester.pumpAndSettle();
     final footer = find.byKey(const ValueKey('workspace-status-bar'));
     final hidePanel = find.descendant(
       of: footer,
@@ -155,10 +158,39 @@ void main() {
       findsOneWidget,
     );
     expect(editorFinder.hitTestable(), findsOneWidget);
+    final caption = find.byType(WorkspaceWindowControls);
+    expect(tester.getCenter(caption), const Offset(49, 24));
     expect(
-      tester.getCenter(tabs).dy,
-      tester.getCenter(find.byTooltip('Close')).dy,
+      tester.getTopLeft(tabs).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(caption).dy),
     );
+    expect(tester.getCenter(find.byTooltip('Close workspace')).dx, 25);
+    expect(tester.getCenter(find.byTooltip('Enter full screen')).dx, 49);
+    expect(tester.getCenter(find.byTooltip('Minimize')).dx, 73);
+    await tester.tap(find.byTooltip('Minimize'));
+    await tester.tap(find.byTooltip('Enter full screen'));
+    await tester.pumpAndSettle();
+    expect(calls, containsAllInOrder(['minimize', 'toggleFullscreen']));
+    Future<void> windowEvent(String event, Object value) async {
+      await messenger.handlePlatformMessage(
+        windowChannel.name,
+        windowChannel.codec.encodeMethodCall(MethodCall(event, value)),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await windowEvent('fullscreenChanged', true);
+    expect(find.byTooltip('Exit full screen'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(calls.where((v) => v == 'toggleFullscreen'), hasLength(2));
+    await windowEvent('fullscreenChanged', false);
+    await windowEvent('windowControlsChanged', 'windows');
+    expect(tester.getCenter(find.byTooltip('Maximize')).dx, 1130 - 66);
+    expect(find.byTooltip('Enter full screen'), findsNothing);
+    await windowEvent('windowControlsChanged', 'lights');
+    expect(tester.getCenter(find.byTooltip('Enter full screen')).dx, 49);
     final gutter = find.byWidgetPredicate(
       (w) => w is CustomPaint && w.painter is SourceLineNumbers,
     );
@@ -177,7 +209,13 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('workspace-panel-warnings')));
     await tester.pumpAndSettle();
     final panel = find.byKey(const ValueKey('workspace-bottom-panel'));
-    expect(tester.getSize(panel).height, closeTo(before.height / 2, 1));
+    final initialHeight = tester.getSize(panel).height;
+    expect(initialHeight, lessThan(before.height / 2));
+    final splitter = find.byKey(const ValueKey('studio-resize-output'));
+    await tester.drag(splitter, const Offset(0, -72));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(panel).height, greaterThan(initialHeight + 30));
+    expect(editor.selectedPath, 'Vendor/LocalPod.swift');
     expect(tester.getRect(editorFinder).bottom, tester.getRect(panel).top);
     expect(tester.getRect(footer), footerBounds);
     expect(tester.state(find.byType(ProjectTree)), same(tree));
@@ -191,5 +229,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(panel, findsNothing);
     expect(tester.getRect(editorFinder), before);
+
+    final field = find.descendant(
+      of: editorFinder,
+      matching: find.byType(TextField),
+    );
+    const draft = '$source// draft';
+    await tester.enterText(field, draft);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.f9);
+    await tester.pump();
+    expect(editor.breakpointArguments, ['Vendor/LocalPod.swift:5']);
+    await tester.tap(find.byTooltip('Canvas'));
+    await tester.pumpAndSettle();
+    expect(find.text('Preview paused'), findsOneWidget);
+    await tester.tap(find.text('Inspector'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Preview'));
+    await tester.pumpAndSettle();
+    for (final width in [1366, 950, 949, 900, 899, 585, 584, 540, 380, 1130]) {
+      tester.view.physicalSize = Size(width.toDouble(), 650);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'width $width');
+      expect(editor.isDirty('Vendor/LocalPod.swift'), isTrue);
+      expect(editor.openText('Vendor/LocalPod.swift'), draft);
+    }
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ProjectTree>(find.byType(ProjectTree))
+          .filterFocus!
+          .hasFocus,
+      isTrue,
+    );
+    expect(editor.breakpointArguments, ['Vendor/LocalPod.swift:5']);
   });
 }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pomecode_desktop/project_editor.dart';
@@ -103,6 +104,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<Material>(surface).color, idle);
   });
+
+  testWidgets(
+    'drag tabs without switching files and close from the context menu',
+    (tester) async {
+      file.writeAsStringSync('let a = 1');
+      final other = File('${root.path}${Platform.pathSeparator}Other.swift');
+      other.writeAsStringSync('let b = 2');
+      await _showEditor(tester, editor);
+      await tester.runAsync(() async {
+        await editor.open(root.path, 'Source.swift');
+        await editor.open(root.path, 'Other.swift');
+      });
+      other.deleteSync();
+      await tester.pumpAndSettle();
+      final sourceTab = find.byKey(const ValueKey('Source.swift'));
+      final otherTab = find.byKey(const ValueKey('Other.swift'));
+      expect(
+        tester.getCenter(sourceTab).dx,
+        lessThan(tester.getCenter(otherTab).dx),
+      );
+      await tester.drag(
+        sourceTab,
+        tester.getCenter(otherTab) - tester.getCenter(sourceTab),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.getCenter(sourceTab).dx,
+        greaterThan(tester.getCenter(otherTab).dx),
+      );
+      expect(editor.selectedPath, 'Other.swift');
+      await tester.tap(sourceTab, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Copy relative path'), findsOneWidget);
+      await tester.tap(find.text('Close file'));
+      await tester.pumpAndSettle();
+      expect(sourceTab, findsNothing);
+      expect(editor.selectedPath, 'Other.swift');
+    },
+  );
 
   testWidgets('jumps to the diagnostic and saves UTF-8 BOM and CRLF', (
     tester,

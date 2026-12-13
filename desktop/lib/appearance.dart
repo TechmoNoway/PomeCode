@@ -18,6 +18,7 @@ class AppearancePreferences extends InheritedWidget {
   const AppearancePreferences({
     super.key,
     required this.mode,
+    this.windowsControls = false,
     required this.acrylic,
     required this.transparency,
     required this.panelOpacity,
@@ -28,6 +29,7 @@ class AppearancePreferences extends InheritedWidget {
   });
 
   final ThemeMode mode;
+  final bool windowsControls;
   final bool acrylic;
   final int transparency, panelOpacity;
   final void Function(GlassLevel, int) previewLevel;
@@ -40,6 +42,7 @@ class AppearancePreferences extends InheritedWidget {
   @override
   bool updateShouldNotify(AppearancePreferences oldWidget) =>
       mode != oldWidget.mode ||
+      windowsControls != oldWidget.windowsControls ||
       acrylic != oldWidget.acrylic ||
       transparency != oldWidget.transparency ||
       panelOpacity != oldWidget.panelOpacity;
@@ -52,84 +55,54 @@ Duration motionDuration(BuildContext context, int milliseconds) =>
 
 class GlassPalette {
   const GlassPalette.light()
-    : accent = const Color(0xffa63256),
+    : accent = const Color(0xffb73722),
       onAccent = Colors.white,
-      ink = const Color(0xff332630),
-      muted = const Color(0xff695862),
-      toolbar = const Color(0xfff6f6f6),
-      panelSolid = const Color(0xffededed),
-      surface = const Color(0xfffff9f6),
+      ink = const Color(0xff202124),
+      muted = const Color(0xff585960),
+      toolbar = const Color(0xfff6f6f7),
+      panelSolid = const Color(0xfff6f6f7),
+      surface = const Color(0xffffffff),
       panel = const Color(0xbafffaf7),
       border = const Color(0xe8ffffff),
-      hairline = const Color(0x345d4256),
+      hairline = const Color(0xffe3e3e6),
       field = const Color(0xccfffcfa),
-      well = const Color(0x1366445c),
-      success = const Color(0xff266953),
+      well = const Color(0x12202124),
+      success = const Color(0xff19714b),
       shadow = const Color(0xff573343),
-      backdrop = const Color(0xfff2e9e4),
+      backdrop = const Color(0xfffafafa),
       glow = const Color(0xffefb69e),
       haze = const Color(0xffc2a6c8);
 
   const GlassPalette.dark()
-    : accent = const Color(0xffe6e5e2),
-      onAccent = const Color(0xff202020),
-      ink = const Color(0xfff0efed),
-      muted = const Color(0xffaaa9a6),
-      toolbar = const Color(0xff242424),
-      panelSolid = const Color(0xff202020),
-      surface = const Color(0xff191919),
-      panel = const Color(0xcd202020),
+    : accent = const Color(0xffff9b82),
+      onAccent = const Color(0xff30160f),
+      ink = const Color(0xffeeeef0),
+      muted = const Color(0xffa9aab2),
+      toolbar = const Color(0xff111214),
+      panelSolid = const Color(0xff111214),
+      surface = const Color(0xff191a1d),
+      panel = const Color(0xcd111214),
       border = const Color(0x29ffffff),
-      hairline = const Color(0x1affffff),
+      hairline = const Color(0xff2c2d31),
       field = const Color(0xca272727),
-      well = const Color(0x0affffff),
-      success = const Color(0xff85b99e),
+      well = const Color(0x12eeeef0),
+      success = const Color(0xff7bcaa8),
       shadow = Colors.black,
-      backdrop = const Color(0xff191919),
+      backdrop = const Color(0xff17181b),
       glow = const Color(0xff252525),
-      haze = const Color(0xff202020);
-
-  const GlassPalette.midnight()
-    : accent = const Color(0xffeeeef0),
-      onAccent = const Color(0xff181819),
-      ink = const Color(0xffeeeff1),
-      muted = const Color(0xffa5a5aa),
-      toolbar = const Color(0xff0f0f10),
-      panelSolid = const Color(0xff1c1c1e),
-      surface = const Color(0xff151516),
-      panel = const Color(0xff151516),
-      border = const Color(0xff303033),
-      hairline = const Color(0xff2a2a2c),
-      field = const Color(0xff202022),
-      well = const Color(0xff28282b),
-      success = const Color(0xff74d4be),
-      shadow = Colors.black,
-      backdrop = const Color(0xff0f0f10),
-      glow = const Color(0xff0f0f10),
-      haze = const Color(0xff0f0f10);
+      haze = const Color(0xff111214);
 
   static GlassPalette of(BuildContext context) =>
-      Theme.of(context).extension<_WorkspacePalette>()?.colors ??
-      (Theme.of(context).brightness == Brightness.dark
-          ? const GlassPalette.dark()
-          : const GlassPalette.light());
+      Theme.of(context).brightness == Brightness.dark
+      ? const GlassPalette.dark()
+      : const GlassPalette.light();
 
   final Color accent, onAccent, ink, muted, surface, panel, border, hairline;
   final Color field, well, success, shadow;
   final Color backdrop, glow, haze;
   final Color toolbar, panelSolid;
-}
-
-class _WorkspacePalette extends ThemeExtension<_WorkspacePalette> {
-  const _WorkspacePalette(this.colors);
-
-  final GlassPalette colors;
-
-  @override
-  _WorkspacePalette copyWith() => this;
-
-  @override
-  _WorkspacePalette lerp(_WorkspacePalette? other, double t) => this;
+  Color get selection => Color.alphaBlend(ink.withValues(alpha: .07), surface);
+  Color get menu => Color.alphaBlend(ink.withValues(alpha: .035), surface);
 }
 
 class PomeMark extends StatelessWidget {
@@ -228,16 +201,12 @@ const sectionTitle = TextStyle(
   letterSpacing: -0.15,
 );
 
-ThemeData workspaceTheme(Brightness brightness, {bool midnight = false}) {
+ThemeData workspaceTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
-  final colors = !dark
-      ? const GlassPalette.light()
-      : midnight
-      ? const GlassPalette.midnight()
-      : const GlassPalette.dark();
-  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(10));
+  final colors = dark ? const GlassPalette.dark() : const GlassPalette.light();
+  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(6));
   final fieldBorder = OutlineInputBorder(
-    borderRadius: BorderRadius.circular(10),
+    borderRadius: BorderRadius.circular(6),
     borderSide: BorderSide(color: colors.hairline),
   );
   final theme = ThemeData(
@@ -254,9 +223,22 @@ ThemeData workspaceTheme(Brightness brightness, {bool midnight = false}) {
           surface: colors.surface,
           onSurface: colors.ink,
           onSurfaceVariant: colors.muted,
-          error: midnight ? const Color(0xffe47f85) : null,
+          error: dark ? const Color(0xffff888f) : const Color(0xffbf2437),
         ),
-    extensions: [if (midnight) _WorkspacePalette(colors)],
+    popupMenuTheme: PopupMenuThemeData(
+      color: colors.menu,
+      surfaceTintColor: Colors.transparent,
+      elevation: 5,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(7),
+        side: BorderSide(color: colors.hairline),
+      ),
+      textStyle: TextStyle(
+        fontSize: 13,
+        color: colors.ink,
+        fontFamily: 'Segoe UI',
+      ),
+    ),
     scaffoldBackgroundColor: colors.backdrop,
     focusColor: colors.accent.withValues(alpha: 0.22),
     fontFamily: 'Segoe UI',
@@ -271,10 +253,7 @@ ThemeData workspaceTheme(Brightness brightness, {bool midnight = false}) {
       enabledBorder: fieldBorder,
       disabledBorder: fieldBorder,
       focusedBorder: fieldBorder.copyWith(
-        borderSide: BorderSide(
-          color: dark ? const Color(0xff2383e2) : colors.accent,
-          width: 1.5,
-        ),
+        borderSide: BorderSide(color: colors.accent, width: 1.5),
       ),
       hintStyle: TextStyle(color: colors.muted, fontSize: 13),
     ),
@@ -321,7 +300,7 @@ class GlassPanel extends StatelessWidget {
     final acrylic = prefs.acrylic;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final neutral = dark
-        ? (dialog ? colors.surface : const Color(0xff202020))
+        ? (dialog ? colors.surface : const Color(0xff111214))
         : const Color(0xfffafaf8);
     final surface = acrylic
         ? neutral.withValues(alpha: prefs.panelOpacity / 100)
