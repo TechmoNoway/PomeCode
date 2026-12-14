@@ -18,7 +18,11 @@ const usage = `PomeCode
 Usage: pome [global options] <command>
 
   doctor [--json]                   Check the VM and guest toolchain
-  vm status | start | stop | console  Manage an existing Reims VM
+  vm list | status | start | stop | console | eject  Manage existing Reims VMs
+  provision                         Plan or create a new Reims VM from JSON on stdin
+  pair                              Read a local VM pairing request on stdin
+  session                           Wait for SSH and report macOS sign-in as JSON
+  account                           Manage a local VM account via a JSON stdin request
   screen-recording                  Ask macOS for capture permission
   xcode                             Open Xcode in macOS
   xcode --source <dir> --project <name.xcodeproj>  Open a project copy on macOS
@@ -35,11 +39,12 @@ Global options go before the command. Run 'pome build --help' or 'pome run --hel
 `
 
 type config struct {
-	VM        string `json:"vm"`
-	SSH       string `json:"ssh"`
-	SSHConfig string `json:"sshConfig"`
-	Port      int    `json:"port"`
-	Flutter   string `json:"flutter"`
+	VM              string `json:"vm"`
+	SSH             string `json:"ssh"`
+	SSHConfig       string `json:"sshConfig"`
+	PairFingerprint string `json:"pairFingerprint,omitempty"`
+	Port            int    `json:"port"`
+	Flutter         string `json:"flutter"`
 }
 
 type cli struct {
@@ -81,6 +86,12 @@ func execute(ctx context.Context, args []string, out, log io.Writer) error {
 		return err
 	}
 	args = flags.Args()
+	if len(args) == 1 && args[0] == "provision" {
+		return app.provision(ctx, os.Stdin)
+	}
+	if len(args) == 1 && args[0] == "pair" {
+		return app.pair(ctx, os.Stdin)
+	}
 	if len(args) == 0 || args[0] == "help" {
 		flags.Usage()
 		return nil
@@ -95,6 +106,10 @@ func execute(ctx context.Context, args []string, out, log io.Writer) error {
 		}
 	case !errors.Is(err, os.ErrNotExist) || explicit["config"]:
 		return err
+	}
+	if (explicit["vm"] && *vm != app.VM) || (explicit["ssh"] && *ssh != app.SSH) ||
+		(explicit["port"] && *port != app.Port) || explicit["ssh-config"] {
+		app.PairFingerprint = ""
 	}
 	if explicit["vm"] {
 		app.VM = *vm
@@ -143,6 +158,10 @@ func execute(ctx context.Context, args []string, out, log io.Writer) error {
 		return fmt.Errorf("unexpected arguments for %q", args[0])
 	}
 	switch args[0] {
+	case "account":
+		return app.account(ctx, os.Stdin)
+	case "session":
+		return app.sessionCommand(ctx)
 	case "doctor":
 		return app.doctor(ctx)
 	case "vm":

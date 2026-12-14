@@ -5,6 +5,38 @@ import 'package:flutter/foundation.dart';
 
 final macOSProfileChanges = ValueNotifier(0);
 
+class SetupFailure implements Exception {
+  const SetupFailure(this.message);
+  final String message;
+}
+
+// Sensitive wizard input only travels through the child process's private pipe.
+Future<Map<String, dynamic>> sendPomeInput(
+  String command,
+  Map<String, dynamic> input,
+) async {
+  final cli = locatePomeCLI();
+  final process = await Process.start(
+    cli.path,
+    pomeArguments([command]),
+    workingDirectory: cli.parent.path,
+  );
+  final result = (
+    process.exitCode,
+    process.stdout.transform(utf8.decoder).join(),
+    process.stderr.transform(const Utf8Decoder(allowMalformed: true)).join(),
+  ).wait;
+  process.stdin.add(utf8.encode(jsonEncode(input)));
+  await process.stdin.close();
+  final (code, output, error) = await result;
+  if (code != 0) {
+    throw SetupFailure(error.trim().replaceFirst(RegExp(r'^pome: '), ''));
+  }
+  return output.trim().isEmpty
+      ? {}
+      : jsonDecode(output) as Map<String, dynamic>;
+}
+
 File _pomeCLI() {
   final directory = File(Platform.resolvedExecutable).parent.path;
   return File(
@@ -23,6 +55,9 @@ File locatePomeCLI() {
 
 File _legacyProfile() =>
     File('${_pomeCLI().parent.path}${Platform.pathSeparator}pome.json');
+
+bool hasMacOSProfile() =>
+    _userProfile().existsSync() || _legacyProfile().existsSync();
 
 File _userProfile() {
   final directory = Platform.environment['LOCALAPPDATA'];

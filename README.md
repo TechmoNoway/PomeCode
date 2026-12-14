@@ -1,12 +1,31 @@
 # PomeCode
 
-PomeCode is a Windows desktop app and CLI for building and running iOS projects on an existing macOS VM managed by QEMU and Reims. Apple Simulator runs inside macOS, and PomeCode can show its live view in a separate Windows window.
+PomeCode is a Windows desktop app and CLI for building and running iOS projects on a macOS VM managed by QEMU and Reims. Setup can create a new VM or connect an existing one. Apple Simulator runs inside macOS, and PomeCode can show its live view in a separate Windows window.
 
 ## Windows desktop app
 
 With Flutter and the Visual Studio Desktop development with C++ workload installed on Windows, run `.\build-desktop.ps1` from PowerShell. Open `PomeCode.exe` from `desktop\build\windows\x64\runner\Release`. Keep the release folder together so Flutter can load its engine and data. The script copies the Go CLI and, if needed, the local `pome.json` alongside the app.
 
-PomeCode opens in a compact project chooser with Windows acrylic when enabled. Choose **Open Project…**, enter a folder path, or click a recent project. You can select a project folder, an Xcode project, or an Xcode workspace. PomeCode opens the editor in the workspace window and keeps the last ten selections in your Windows profile. Click the red workspace button to return to the chooser. PomeCode asks how to handle any unsaved edits.
+### First launch
+
+Choose **Set up a new environment** to [create a VM](#create-a-macos-vm) or **Connect an existing environment** to [use a Reims VM you already have](#connect-the-vm). Setup checks Windows, CPU, available memory, free space on the local profile drive, graphics, virtualization, Windows connectivity status, OpenSSH Client and Reims CLI. The read-only checks are informational. **Check again** refreshes the results.
+
+Closing the window resumes the current step on the next launch. **Skip for now** and **Open PomeCode** go to the project chooser. Use **Setup** there to resume a skipped step or repeat the wizard. PomeCode stores the setup path, step, status, format version and the new VM name, when available, in `%LOCALAPPDATA%\PomeCode\setup.json`. An existing macOS connection profile bypasses first-run setup unless you have a setup in progress.
+
+### Create a macOS VM
+
+Install Reims and its QEMU dependencies first. The Windows installer does not bundle Reims, macOS or Xcode. Make sure `reims-ctl` is on PATH and supports `create --macos`, `--ssh-port` and `list --json`.
+
+1. Enter a unique VM name, choose macOS Sequoia or Tahoe and select a 128 or 256 GB virtual disk. **Create VM and start** asks Reims to fetch macOS Recovery from Apple, allocate 8 GB of guest memory, create a new disk and forward a free local SSH port. Keep PomeCode open while it creates the VM. Internet access is required for the installation.
+2. PomeCode saves the VM name before starting Recovery. If startup fails, retry with **Open macOS Console**. If you closed PomeCode during creation, check the existing VM list before retrying. **Set up another VM** leaves the original disk and VM intact.
+3. In Recovery, install macOS on the new virtual disk. If the disk is blank and unavailable as an installation target, use Disk Utility to format only that new empty disk as APFS with a GUID partition map. Complete Setup Assistant and choose the first administrator name and password directly in macOS.
+4. Enable [Remote Login](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/27/mac/27) for that account. Enter its short name in PomeCode, [pair SSH](#pair-a-local-reims-vm-from-setup) and confirm the desktop is signed in. **Eject installer** detaches Recovery at the next startup. Existing connection settings change only after a successful connection and save.
+
+To check the proposed name and port in PowerShell without creating or starting a VM, run `'{"action":"plan","name":"pome-macos","macos":"sequoia","disk":128}' | .\pome.exe provision`. The plan does not reserve the port. Using `create` as the action rechecks availability and creates a stopped VM. Use `pome --vm pome-macos vm console` to start it and `pome --vm pome-macos vm eject` after installation.
+
+### Project chooser
+
+The compact project chooser uses Windows acrylic when enabled. Choose **Open Existing Project…**, enter a folder path, or click a recent project. You can select a project folder, an Xcode project, or an Xcode workspace. PomeCode opens the editor in the workspace window and keeps the last ten selections in your Windows profile. Click the red workspace button to return to the chooser. PomeCode asks how to handle any unsaved edits.
 
 Use **Clone Git Repository…** to enter a repository URL and choose where to save the checkout. The editor opens the new folder after the clone succeeds. This action uses Git for Windows on your PATH and its configured credential helper.
 
@@ -30,7 +49,7 @@ In **Output** below the editor, filter warnings and errors by source. **Issues**
 
 For initial setup or macOS sign-in, use **Tools → Open macOS Console**. PomeCode starts a stopped VM with its display window or opens a Reims console for a running VM. Enter the password on the macOS screen. If a build starts a stopped VM in the background, the console is available when PomeCode is waiting for the desktop sign-in. The CLI equivalent is `pome vm console`. **Open Xcode** opens the IDE on the macOS desktop.
 
-Closing PomeCode leaves the Reims VM running in the background. Save your work in macOS, then use **Tools → Shut down macOS**. The CLI equivalent is `pome vm stop`. On Windows, PomeCode tries macOS's shutdown action using the signed-in guest account when it can verify that the selected Reims process owns the configured `127.0.0.1` SSH port. This uses the default OpenSSH identities and known hosts. If the SSH request fails or the VM is still running after a brief wait, PomeCode asks Reims for a graceful shutdown. PomeCode reports success after Reims shows **stopped**. After two minutes, the desktop offers to open the console so you can check macOS for a prompt. **Force Stop** is also available at that point and can lose unsaved work.
+Closing PomeCode leaves the Reims VM running in the background. Save your work in macOS, then use **Tools → Shut down macOS**. The CLI equivalent is `pome vm stop`. On Windows, PomeCode tries macOS's shutdown action using the signed-in guest account when it can verify that the selected Reims process owns the configured `127.0.0.1` SSH port. This uses the paired SSH key for a paired profile or the default OpenSSH identities and known hosts for a manual profile. If the SSH request fails or the VM is still running after a brief wait, PomeCode asks Reims for a graceful shutdown. PomeCode reports success after Reims shows **stopped**. After two minutes, the desktop offers to open the console so you can check macOS for a prompt. **Force Stop** is also available at that point and can lose unsaved work.
 
 To sign in to a running headless VM, open its console with `reims-ctl view VM_NAME` in a terminal. For an unattended startup, configure the SSH account to sign in automatically in the macOS guest. [Apple automatic login guide](https://support.apple.com/102316)
 
@@ -68,7 +87,7 @@ Return to the top of Settings before each run. The benchmark alternates 30 taps 
 
 ## Build
 
-Install Go 1.23 or later, Windows OpenSSH Client, and a version of `reims-ctl` that supports `list --json`. From this directory in PowerShell, build and check the CLI.
+Install Go 1.26 or later, Windows OpenSSH Client, and a version of `reims-ctl` that supports `list --json`. From this directory in PowerShell, build and check the CLI.
 
 ```powershell
 go test ./...
@@ -77,6 +96,29 @@ go build -o pome.exe .
 ```
 
 ## Connect the VM
+
+### Pair a local Reims VM from Setup
+
+1. On the last screen of **Setup**, choose a VM. PomeCode selects the saved VM or the only VM and reads its forwarded SSH port when Reims reports one. The CLI equivalent is `pome vm list`. If no port is configured, set one in Reims and restart the VM as described below.
+2. Choose **Open macOS Console** to start the VM or access its desktop. Sign in and enable **System Settings → General → Sharing → Remote Login** for your account. Click **Refresh VMs**, enter the short macOS username and check the forwarded port.
+3. **Check & save** tries an existing PomeCode key or direct Windows OpenSSH with default identities, known hosts and no SSH config file. For aliases, custom configuration or other destinations use **macOS Connection**. A failed check leaves the previous profile in place.
+4. To set up a dedicated key, click **Pair SSH**. The selected Reims process must own the loopback port. In macOS Terminal run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Compare its SHA256 fingerprint with the dialog. Cancel and investigate any discrepancy. If it matches, confirm and enter your macOS account password. The SSH server must allow password authentication for this step.
+5. **Pair & save** authenticates against that host key, adds the public key to the account's `~/.ssh/authorized_keys` and verifies a fresh SSH key login before saving the profile. Sign in to the desktop with the same account if prompted. **Open PomeCode** can also be used without connecting.
+
+Pairing sends the password to the CLI through standard input. Pairing itself does not save your password. Paired sessions use the [built-in SSH client](https://pkg.go.dev/golang.org/x/crypto/ssh), the pinned Ed25519 host fingerprint in the connection profile and a dedicated Ed25519 key in [Windows Credential Manager](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw) scoped to the VM, destination, port and host fingerprint. **Forget key** removes the selected local private key after confirmation. Remove the corresponding public key on macOS separately to revoke it. Editing connection details in Settings switches the profile to Windows OpenSSH.
+
+### Account & login
+
+Finish macOS Setup Assistant and create the first administrator in macOS. Enable Remote Login and connect the VM once. Open **Account & login** in Setup for the saved VM or under **Settings → macOS Connection**. This feature requires a local Reims VM, a direct loopback destination, an explicit port and a trusted SSH connection. It shows the account type, desktop session and automatic login status.
+
+* From a signed-in administrator account, choose **Create standard account**. Use the generated password or enter a password of at least 12 characters. Keep a copy. Approve the native macOS administrator prompt in the console. Existing accounts and home folders are left alone.
+* **Save the new password in Windows Credential Manager** is optional. The matching VM, port, host fingerprint and account can use it on the next **Pair SSH**. The password is kept separately from the SSH key. To remove it, delete its `PomeCode/macOS/` entry in Windows Credential Manager. **Forget key** only removes the SSH key.
+* Allow the new account in **Remote Login** if needed. Pair the new account in Setup. For builds and Simulator use, sign in to the desktop as that account.
+* Automatic login is opt-in for a standard account. It replaces the previous automatic login and lets anyone who starts the VM use that desktop. FileVault or managed policy can prevent it. PomeCode never disables FileVault or stores an administrator password for this purpose. **Open Users & Groups** lets you verify the setting in macOS. [Apple automatic login](https://support.apple.com/en-gb/102316) · [Apple account types and automatic login](https://support.apple.com/en-gb/guide/mac-help/mtusr001/27/mac/27).
+
+On cold boot, **Check & save**, SSH inspection, connection diagnostics and the workspace wait for temporary SSH startup failures to clear. Run `pome session` for a lightweight JSON report. Use `--ready-timeout` before the command to adjust the default three-minute wait. Once SSH responds, PomeCode allows up to 30 seconds for the configured automatic login to complete. If manual sign-in is required, click the status in the workspace to open the console. Password attempts are never automatically repeated.
+
+### Manual OpenSSH configuration
 
 1. Set an unused host port for SSH. Reims binds this port to the Windows loopback interface. Start the VM after changing the port so QEMU picks up the new setting. [Reims documentation](https://github.com/steelbrain/reims-vgpu)
 

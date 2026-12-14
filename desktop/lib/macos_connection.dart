@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'appearance.dart';
+import 'account_setup.dart';
 import 'language.dart';
 import 'pome_cli.dart';
 
@@ -97,6 +98,14 @@ class _MacOSConnectionState extends State<MacOSConnection> {
         'port': int.tryParse(_port.text.trim()) ?? 0,
         'sshConfig': _sshConfig.text.trim(),
       };
+      if ([
+        'vm',
+        'ssh',
+        'port',
+        'sshConfig',
+      ].any((key) => profile[key] != _profile[key])) {
+        profile.remove('pairFingerprint');
+      }
       await saveMacOSProfile(profile);
       if (!mounted) return;
       setState(() {
@@ -184,6 +193,15 @@ class _MacOSConnectionState extends State<MacOSConnection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (_loaded && _profile['pairFingerprint'] != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              context.tr(
+                'Paired with PomeCode. Editing connection details switches to OpenSSH.',
+              ),
+            ),
+          ),
         if (_loaded)
           Form(
             key: _form,
@@ -247,6 +265,12 @@ class _MacOSConnectionState extends State<MacOSConnection> {
             OutlinedButton(
               onPressed: canRun ? () => _command(['doctor', '--json']) : null,
               child: Text(context.tr('Check connection')),
+            ),
+            OutlinedButton(
+              onPressed: canRun
+                  ? () => showAccountSetup(context, _profile)
+                  : null,
+              child: Text(context.tr('Account & login')),
             ),
             OutlinedButton(
               onPressed: canRun

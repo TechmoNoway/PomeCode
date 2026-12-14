@@ -19,6 +19,8 @@ import 'project_launcher.dart';
 import 'project_schemes.dart';
 import 'project_tree.dart';
 import 'recent_projects.dart';
+import 'setup_progress.dart';
+import 'setup_wizard.dart';
 import 'simulator_viewer.dart';
 import 'workspace_navigators.dart';
 import 'workspace_canvas.dart';
@@ -49,8 +51,18 @@ Future<void> main(List<String> args) async {
     windowChannel.invokeMethod<int>('getPanelOpacity'),
     windowChannel.invokeMethod<String>('getAppVersion'),
   ).wait;
+  final local = Platform.environment['LOCALAPPDATA'];
+  final setup = simulator
+      ? null
+      : await SetupStore.load(
+          local == null || local.isEmpty
+              ? null
+              : File('$local\\PomeCode\\setup.json'),
+          configured: hasMacOSProfile(),
+        );
   runApp(
     PomeCode(
+      setup: setup,
       simulatorDevice: simulator ? args[1].substring('--device='.length) : null,
       simulatorTitle: simulator ? args[2] : null,
       initialAppearance: appearanceMode(appearance),
@@ -67,6 +79,7 @@ Future<void> main(List<String> args) async {
 class PomeCode extends StatefulWidget {
   const PomeCode({
     super.key,
+    this.setup,
     this.version,
     this.simulatorDevice,
     this.simulatorTitle,
@@ -80,6 +93,7 @@ class PomeCode extends StatefulWidget {
   });
 
   final String? version;
+  final SetupStore? setup;
   final String? simulatorDevice;
   final String? simulatorTitle;
   final ThemeMode initialAppearance;
@@ -212,6 +226,7 @@ class _PomeCodeState extends State<PomeCode> {
         ),
         home: device == null
             ? Workspace(
+                setup: widget.setup,
                 version: widget.version,
                 recentProjects: widget.recentProjects,
                 maximized: _maximized,
@@ -245,6 +260,7 @@ enum _WorkspaceTool {
 class Workspace extends StatefulWidget {
   const Workspace({
     super.key,
+    this.setup,
     this.version,
     this.recentProjects,
     this.onLauncherChanged,
@@ -256,6 +272,7 @@ class Workspace extends StatefulWidget {
   final String? version;
 
   final RecentProjectsStore? recentProjects;
+  final SetupStore? setup;
   final ValueChanged<bool>? onLauncherChanged;
   final bool maximized, fullscreen;
   final bool maximizeHovered;
@@ -271,6 +288,7 @@ class _WorkspaceState extends State<Workspace> {
   final _editor = ProjectEditorController();
   int _sidebarIndex = 0;
   late final RecentProjectsStore _recentProjects;
+  late bool _showSetup = widget.setup?.progress.status == SetupStatus.active;
   final _toolTabs = <_WorkspaceTool>{};
   _WorkspaceTool? _activeTool;
   WorkspacePanelTab? _panelTab;
@@ -320,6 +338,7 @@ class _WorkspaceState extends State<Workspace> {
   int _guestRequest = 0;
   bool? _guestConnected;
   bool _checkingGuest = false;
+  bool _needsDesktopLogin = false;
   bool? _lastBuildSucceeded;
   String? _lastBuildDetail;
   String _status = 'Ready';
@@ -365,6 +384,7 @@ class _WorkspaceState extends State<Workspace> {
   void _resetGuestConnection() {
     _guestRequest++;
     _guestConnected = null;
+    _needsDesktopLogin = false;
     _checkingGuest = false;
   }
 
@@ -373,21 +393,16 @@ class _WorkspaceState extends State<Workspace> {
     final request = ++_guestRequest;
     setState(() => _checkingGuest = true);
     bool? connected;
+    bool needsLogin = false;
     try {
-      final result = await runPome(['doctor', '--json']);
+      final result = await runPome(['session']);
       if (result.exitCode == 0) {
-        final report =
+        final session =
             jsonDecode(result.stdout as String) as Map<String, dynamic>;
-        final checks = report['checks'] as List<dynamic>;
-        final ssh = checks.whereType<Map<String, dynamic>>().firstWhere(
-          (entry) => entry['id'] == 'ssh',
-          orElse: () => const {},
-        );
-        connected = switch (ssh['status']) {
-          'ready' => true,
-          'action' => false,
-          _ => null,
-        };
+        connected = session['signedIn'] as bool;
+        needsLogin = !connected;
+      } else {
+        connected = false;
       }
     } catch (_) {
       // VM state remains available when the connection report cannot be read.
@@ -396,6 +411,7 @@ class _WorkspaceState extends State<Workspace> {
     setState(() {
       _checkingGuest = false;
       _guestConnected = connected;
+      _needsDesktopLogin = needsLogin;
     });
   }
 
@@ -429,7 +445,8 @@ class _WorkspaceState extends State<Workspace> {
         _vmPID = pid;
         if (changed) _resetGuestConnection();
       });
-      if (state == 'running' && (changed || checkConnection)) {
+      if (state == 'running' &&
+          (changed || checkConnection || _needsDesktopLogin)) {
         unawaited(_probeGuest());
       }
     } catch (_) {
@@ -1284,25 +1301,36 @@ class _WorkspaceState extends State<Workspace> {
     );
   }
 
-  Widget _launcher() => ProjectLauncher(
-    recent: _recent,
-    acrylic:
-        DesktopWindow.acrylicOf(context) &&
-        AppearancePreferences.of(context).acrylic,
-    loadingRecents: _loadingRecent,
-    busy: _choosingProject || _openingProject || _closingProject,
-    error: _failed ? _status : null,
-    version: widget.version,
-    onCreate: _createProject,
-    onBrowse: _chooseProject,
-    onClone: _cloneProject,
-    onOpenPath: _openProject,
-    onOpenRecent: (project) => _openProject(project.path, fromRecent: true),
-    onRemoveRecent: (project) => _updateRecent(
-      () => _recentProjects.remove(project.path),
-      'Could not update recent projects.',
-    ),
-  );
+  Widget _launcher() {
+    final setup = widget.setup;
+    if (setup != null && _showSetup) {
+      return SetupWizard(
+        store: setup,
+        onExit: () => setState(() => _showSetup = false),
+      );
+    }
+    return ProjectLauncher(
+      onSetup: setup == null ? null : () => setState(() => _showSetup = true),
+      recent: _recent,
+      acrylic:
+          DesktopWindow.acrylicOf(context) &&
+          AppearancePreferences.of(context).acrylic,
+      loadingRecents: _loadingRecent,
+      busy: _choosingProject || _openingProject || _closingProject,
+      error: _failed ? _status : null,
+      version: widget.version,
+      onCreate: _createProject,
+      onBrowse: _chooseProject,
+      onClone: _cloneProject,
+      onOpenPath: _openProject,
+      onOpenRecent: (project) => _openProject(project.path, fromRecent: true),
+      onRemoveRecent: (project) => _updateRecent(
+        () => _recentProjects.remove(project.path),
+        'Could not update recent projects.',
+      ),
+    );
+  }
+
   Future<void> _configureProject() async {
     var flutter = _flutter;
     var target = _target.text;
@@ -2585,7 +2613,7 @@ class _WorkspaceState extends State<Workspace> {
       _stoppingVM,
       _vmState,
       _guestConnected,
-      _waitingForLogin,
+      _waitingForLogin || _needsDesktopLogin,
     )) {
       (true, _, _, _) => (
         Icons.sync_rounded,
@@ -2900,8 +2928,12 @@ class _WorkspaceState extends State<Workspace> {
                 children: [
                   Flexible(
                     child: InkWell(
-                      onTap: () =>
-                          DesktopWindow.showSettings(context, connection: true),
+                      onTap: _waitingForLogin || _needsDesktopLogin
+                          ? _macConsoleAction
+                          : () => DesktopWindow.showSettings(
+                              context,
+                              connection: true,
+                            ),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 208),
                         child: _connectionStatus(),

@@ -17,6 +17,7 @@ class ProjectLauncher extends StatelessWidget {
     this.error,
     this.version,
     this.onCreate,
+    this.onSetup,
     required this.onBrowse,
     this.onClone,
     required this.onOpenPath,
@@ -31,6 +32,7 @@ class ProjectLauncher extends StatelessWidget {
   final String? error;
   final String? version;
   final VoidCallback? onCreate;
+  final VoidCallback? onSetup;
   final VoidCallback onBrowse;
   final VoidCallback? onClone;
   final ValueChanged<String> onOpenPath;
@@ -274,7 +276,7 @@ class ProjectLauncher extends StatelessWidget {
                   ? bounds.maxHeight
                   : bounds.minHeight,
             ),
-            child: _DragBackground(
+            child: LauncherDragBackground(
               child: recent.isEmpty
                   ? Center(
                       child: Padding(
@@ -331,7 +333,7 @@ class ProjectLauncher extends StatelessWidget {
                 alpha: AppearancePreferences.of(context).panelOpacity / 100,
               )
             : colors.surface,
-        child: _DragBackground(
+        child: LauncherDragBackground(
           child: Center(child: _identityAndActions(context, narrow: narrow)),
         ),
       );
@@ -339,7 +341,7 @@ class ProjectLauncher extends StatelessWidget {
         return SingleChildScrollView(
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: size.maxHeight),
-            child: _DragBackground(
+            child: LauncherDragBackground(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -435,24 +437,17 @@ class ProjectLauncher extends StatelessWidget {
                     if (busy) const LinearProgressIndicator(minHeight: 2),
                   ],
                 ),
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  child: IconButton(
-                    tooltip: context.tr('Close'),
-                    onPressed: () => windowChannel.invokeMethod<void>('close'),
-                    style: IconButton.styleFrom(
-                      fixedSize: const Size.square(42),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      visualDensity: VisualDensity.standard,
-                    ),
-                    icon: const Icon(
-                      Icons.cancel,
-                      size: 16,
-                      color: Color(0xff666979),
+                const Positioned(left: 0, top: 0, child: LauncherCloseButton()),
+                if (onSetup != null)
+                  Positioned(
+                    left: 42,
+                    top: 0,
+                    child: TextButton.icon(
+                      onPressed: busy ? null : onSetup,
+                      icon: const Icon(Icons.tune, size: 16),
+                      label: Text(context.tr('Setup')),
                     ),
                   ),
-                ),
               ],
             ),
           ),
@@ -464,8 +459,8 @@ class ProjectLauncher extends StatelessWidget {
 
 // Let the foreground hit-test first so controls, even disabled ones, keep
 // their full bounds. The native move starts only on exposed background.
-class _DragBackground extends StatelessWidget {
-  const _DragBackground({required this.child});
+class LauncherDragBackground extends StatelessWidget {
+  const LauncherDragBackground({required this.child, super.key});
 
   final Widget child;
 
@@ -486,5 +481,21 @@ class _DragBackground extends StatelessWidget {
       ),
       child,
     ],
+  );
+}
+
+class LauncherCloseButton extends StatelessWidget {
+  const LauncherCloseButton({super.key});
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: context.tr('Close'),
+    onPressed: () => windowChannel.invokeMethod<void>('close'),
+    style: IconButton.styleFrom(
+      fixedSize: const Size.square(42),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.standard,
+    ),
+    icon: const Icon(Icons.cancel, size: 16, color: Color(0xff666979)),
   );
 }

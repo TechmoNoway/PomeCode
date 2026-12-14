@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 )
@@ -84,15 +83,10 @@ func (app cli) connectionReport(ctx context.Context) error {
 		checks[1] = connectionCheck{"ssh", "action", "Configure the OpenSSH connection.", err.Error()}
 		return result()
 	}
-	probe, cancel := context.WithTimeout(ctx, 8*time.Second)
 	var diagnostics bytes.Buffer
-	err = app.ssh(probe, nil, io.Discard, &diagnostics, "/usr/bin/true")
-	cancel()
+	_, err = app.startup(ctx)
 	if err != nil {
-		detail := strings.TrimSpace(diagnostics.String())
-		if detail == "" {
-			detail = err.Error()
-		}
+		detail := err.Error()
 		checks[1] = connectionCheck{"ssh", "action", "Check Remote Login, the host key, and SSH authentication.", detail}
 		return result()
 	}

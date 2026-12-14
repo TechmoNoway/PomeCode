@@ -27,6 +27,10 @@ var deviceID = regexp.MustCompile("^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]
 const consoleCheck = `[ "$(/usr/bin/stat -f %Su /dev/console)" = "$(/usr/bin/id -un)" ] && test "$(/usr/bin/id -u)" -ne 0`
 
 func (app cli) checkSSH() error {
+	if app.PairFingerprint != "" {
+		_, err := app.pairedSigner()
+		return err
+	}
 	if !sshDestination.MatchString(app.SSH) {
 		return errors.New("configure an OpenSSH alias or user@host with --ssh or pome.json")
 	}
@@ -46,6 +50,9 @@ func (app cli) checkSSH() error {
 }
 
 func (app cli) ssh(ctx context.Context, input io.Reader, out, log io.Writer, command ...string) error {
+	if app.PairFingerprint != "" {
+		return app.pairedSSH(ctx, input, out, log, command...)
+	}
 	args := []string{"-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5",
 		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"}
 	if app.SSHConfig != "" {
@@ -133,6 +140,7 @@ func (app cli) ready(ctx context.Context, headless bool) error {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	waitingForLogin := false
+	var autoDeadline time.Time
 	for {
 		probe, stop := context.WithTimeout(wait, 8*time.Second)
 		var details bytes.Buffer
@@ -141,14 +149,28 @@ func (app cli) ready(ctx context.Context, headless bool) error {
 		if err == nil {
 			return nil
 		}
-		var exit *exec.ExitError
 		message := strings.TrimSpace(details.String())
-		if errors.As(err, &exit) && exit.ExitCode() == 42 {
+		if errors.Is(err, errHostChanged) || errors.Is(err, errPairKey) ||
+			errors.Is(err, errCredential) || errors.Is(err, errAuthentication) {
+			return err
+		}
+		if loginRequired(err) {
+			if autoDeadline.IsZero() {
+				state, probeErr := app.readSession(wait)
+				if probeErr == nil && state.SignedIn {
+					return nil
+				}
+				autoDeadline = time.Now()
+				if state.Automatic && state.FileVault != "on" {
+					autoDeadline = autoDeadline.Add(desktopGrace)
+					app.progress("connect", "Waiting for automatic macOS login")
+				}
+			}
 			message = "sign in to the macOS desktop using the same account as SSH"
 			if headless {
 				message += fmt.Sprintf(". Open the VM console with reims-ctl view -- %q", vm.Name)
 			}
-			if !waitingForLogin {
+			if !waitingForLogin && !time.Now().Before(autoDeadline) {
 				app.progress("login", "Waiting for the macOS desktop sign-in")
 				waitingForLogin = true
 			}

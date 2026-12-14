@@ -7,35 +7,87 @@ import (
 	"flag"
 	"fmt"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type vmInfo struct {
-	Name  string `json:"name"`
-	State string `json:"state"`
-	PID   *int   `json:"pid"`
+	Name    string `json:"name"`
+	State   string `json:"state"`
+	PID     *int   `json:"pid"`
+	SSHPort int    `json:"sshPort,omitempty"`
 }
 
 var errShutdownTimeout = errors.New("macOS did not finish shutting down")
 
-func (app cli) vm(ctx context.Context) (vmInfo, error) {
+func listVMs(ctx context.Context) ([]vmInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var vms []vmInfo
 	raw, err := exec.CommandContext(ctx, "reims-ctl", "list", "--json").Output()
 	if err != nil {
 		if ctx.Err() != nil {
-			return vmInfo{}, fmt.Errorf("read Reims VM status: %w", ctx.Err())
+			return nil, fmt.Errorf("read Reims VM status: %w", ctx.Err())
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return vmInfo{}, fmt.Errorf("reims-ctl list --json: %w: %s", err, strings.TrimSpace(string(exit.Stderr)))
+			return nil, fmt.Errorf("reims-ctl list --json: %w: %s", err, strings.TrimSpace(string(exit.Stderr)))
 		}
-		return vmInfo{}, fmt.Errorf("reims-ctl list: %w", err)
+		return nil, fmt.Errorf("reims-ctl list: %w", err)
 	}
 	if err := json.Unmarshal(raw, &vms); err != nil {
-		return vmInfo{}, fmt.Errorf("read Reims VM list: %w", err)
+		return nil, fmt.Errorf("read Reims VM list: %w", err)
+	}
+	return vms, nil
+}
+
+var reimsSSH = regexp.MustCompile(`(?mi)^[ \t]*network[ \t]+[^\r\n]*\bssh on 127\.0\.0\.1:([0-9]{1,5})\b`)
+
+func reimsPort(settings string) int {
+	if match := reimsSSH.FindStringSubmatch(settings); match != nil {
+		if port, _ := strconv.Atoi(match[1]); port > 0 && port <= 65535 {
+			return port
+		}
+	}
+	return 0
+}
+
+func vmInventory(ctx context.Context) ([]vmInfo, error) {
+	vms, err := listVMs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if vms == nil {
+		vms = []vmInfo{}
+	}
+	// Reims only exposes the forwarded port in its human-readable settings.
+	show, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	for i, vm := range vms {
+		if show.Err() != nil {
+			break
+		}
+		if raw, err := exec.CommandContext(show, "reims-ctl", "show", "--", vm.Name).Output(); err == nil {
+			vms[i].SSHPort = reimsPort(string(raw))
+		}
+	}
+	return vms, nil
+}
+
+func (app cli) discoverVMs(ctx context.Context) error {
+	vms, err := vmInventory(ctx)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(app.out).Encode(vms)
+}
+
+func (app cli) vm(ctx context.Context) (vmInfo, error) {
+	vms, err := listVMs(ctx)
+	if err != nil {
+		return vmInfo{}, err
 	}
 	if app.VM == "" {
 		if len(vms) == 1 {
@@ -52,7 +104,10 @@ func (app cli) vm(ctx context.Context) (vmInfo, error) {
 }
 
 func (app cli) vmCommand(ctx context.Context, args []string) error {
-	const usage = "usage: pome vm status | start | stop [--force --pid PID] | console"
+	const usage = "usage: pome vm list | status | start | stop [--force --pid PID] | console | eject"
+	if len(args) == 1 && args[0] == "list" {
+		return app.discoverVMs(ctx)
+	}
 	if len(args) > 1 && args[0] == "stop" {
 		options := flag.NewFlagSet("vm stop", flag.ContinueOnError)
 		options.SetOutput(app.log)
@@ -74,6 +129,11 @@ func (app cli) vmCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	switch args[0] {
+	case "eject":
+		if app.VM == "" || vm.Name != app.VM {
+			return errors.New("Select a VM before ejecting the installer.")
+		}
+		return app.reims(ctx, "eject", "--", vm.Name)
 	case "status":
 		return json.NewEncoder(app.out).Encode(vm)
 	case "start":

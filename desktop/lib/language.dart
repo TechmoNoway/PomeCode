@@ -40,6 +40,196 @@ const _messagePrefixes = {
 };
 
 const _vietnamese = {
+  'Account & login': 'Tài khoản và đăng nhập',
+  'Standard account': 'Tài khoản tiêu chuẩn',
+  'Administrator': 'Quản trị viên',
+  'Hide password': 'Ẩn mật khẩu',
+  'Show password': 'Hiện mật khẩu',
+  'Generate password': 'Tạo mật khẩu mới',
+  'Use the saved password for this VM': 'Dùng mật khẩu đã lưu cho máy ảo này',
+  'The SSH key will be stored separately from your saved password.':
+      'Khóa SSH được lưu riêng với mật khẩu đã lưu.',
+  'Waiting for SSH and macOS login…': 'Đang chờ SSH và phiên đăng nhập macOS…',
+  'Waiting for automatic macOS login': 'Đang chờ macOS tự động đăng nhập',
+  'Startup can take up to three minutes.':
+      'Quá trình khởi động có thể mất đến ba phút.',
+  'Waiting for macOS SSH: context deadline exceeded':
+      'Đã hết thời gian chờ SSH. Kiểm tra Remote Login rồi thử lại.',
+  'Connection changed. Reopen Account & login.':
+      'Kết nối đã thay đổi. Hãy mở lại phần Tài khoản và đăng nhập.',
+  'Automatic login is configured for this account.':
+      'Tài khoản này đã bật đăng nhập tự động.',
+  'Automatic login is not configured for this account.':
+      'Tài khoản này chưa bật đăng nhập tự động.',
+  'Automatic login requires FileVault to be off. Check Users & Groups.': 'Chỉ có thể tự động đăng nhập khi FileVault tắt. Xem phần Users & Groups.',
+  'Use a standard account for automatic login. Anyone who starts the VM can access its desktop.': 'Nên dùng tài khoản tiêu chuẩn để tự động đăng nhập. Bất kỳ ai mở máy ảo cũng có thể truy cập màn hình làm việc.',
+  'Turn off automatic login': 'Tắt đăng nhập tự động',
+  'Enable automatic login': 'Bật đăng nhập tự động',
+  'Open Users & Groups': 'Mở Users & Groups',
+  'Create standard account': 'Tạo tài khoản tiêu chuẩn',
+  'Open the macOS console and sign in, then refresh.':
+      'Mở console macOS và đăng nhập rồi kiểm tra lại.',
+  'Create a separate standard account in this VM. Approve the administrator prompt in macOS.': 'Tạo tài khoản tiêu chuẩn riêng trên máy ảo này. Xác nhận quyền quản trị trong macOS.',
+  'Save the new password in Windows Credential Manager':
+      'Lưu mật khẩu mới trong Windows Credential Manager',
+  'Automatically sign in to this account on startup':
+      'Tự đăng nhập tài khoản này khi khởi động',
+  'This replaces the current automatic login. Anyone who starts the VM can access this desktop.': 'Thiết lập này thay thế đăng nhập tự động hiện tại. Ai mở máy ảo cũng có thể truy cập màn hình làm việc.',
+  'I have a copy of the password and want to create this account.':
+      'Tôi đã lưu một bản mật khẩu và muốn tạo tài khoản này.',
+  'Approve the change in macOS. The password is used once.':
+      'Xác nhận thay đổi trong macOS. Mật khẩu chỉ dùng một lần.',
+  'The next startup will require manual desktop sign-in. Approve this change in macOS.': 'Lần khởi động sau bạn cần đăng nhập thủ công. Xác nhận thay đổi này trong macOS.',
+  'Standard account created': 'Đã tạo tài khoản tiêu chuẩn',
+  'Password saved in Windows Credential Manager.':
+      'Đã lưu mật khẩu trong Windows Credential Manager.',
+  'Could not save this password. Keep a copy before closing.':
+      'Không thể lưu mật khẩu. Hãy lưu một bản trước khi đóng.',
+  'Automatic login was not confirmed. Check Users & Groups.':
+      'Chưa xác nhận được đăng nhập tự động. Kiểm tra Users & Groups.',
+  'Enable Remote Login for the new account, then pair SSH.':
+      'Bật Remote Login cho tài khoản mới rồi ghép nối SSH.',
+  'Check the macOS console for an authorization prompt.':
+      'Kiểm tra yêu cầu cấp quyền trong console macOS.',
+  'Sign in with a macOS administrator to create an account.':
+      'Đăng nhập bằng tài khoản quản trị macOS để tạo tài khoản.',
+  'Choose a new short name using lowercase letters, digits or underscores.':
+      'Chọn tên mới gồm chữ thường, số hoặc dấu gạch dưới.',
+  'Use at least 12 characters for a new password.':
+      'Mật khẩu mới cần ít nhất 12 ký tự.',
+  'Choose a standard account for automatic login.':
+      'Chọn tài khoản tiêu chuẩn để tự động đăng nhập.',
+  'Enter a valid macOS password.': 'Nhập mật khẩu macOS hợp lệ.',
+  'Open Users & Groups in macOS System Settings.':
+      'Mở Users & Groups trong System Settings của macOS.',
+  'This name or home folder already exists. No changes made.':
+      'Tên tài khoản hoặc thư mục cá nhân đã tồn tại. Chưa có thay đổi nào.',
+  'Could not confirm account creation. Check Users & Groups before retrying.': 'Chưa xác nhận được việc tạo tài khoản. Kiểm tra Users & Groups trước khi thử lại.',
+  'Choose a local VM, a non-root account and a valid forwarded port.':
+      'Chọn máy ảo cục bộ, tài khoản khác root và cổng SSH hợp lệ.',
+  'macOS did not return its login state.':
+      'macOS không trả về trạng thái đăng nhập.',
+  'Setup': 'Thiết lập',
+  'Step': 'Bước',
+  'Welcome to PomeCode': 'Chào mừng bạn đến với PomeCode',
+  'Set up a new environment': 'Thiết lập môi trường mới',
+  'Check this PC and create a macOS VM with Reims.':
+      'Kiểm tra máy tính và tạo máy ảo macOS bằng Reims.',
+  'Connect an existing environment': 'Kết nối môi trường có sẵn',
+  'Use a macOS VM already configured in Reims.':
+      'Sử dụng máy ảo macOS đã cấu hình trong Reims.',
+  'System requirements': 'Yêu cầu hệ thống',
+  'Check again': 'Kiểm tra lại',
+  'Checking this PC…': 'Đang kiểm tra máy tính…',
+  'Windows checks failed. Try again or continue with manual setup.': 'Không thể kiểm tra Windows. Hãy thử lại hoặc tiếp tục thiết lập thủ công.',
+  'These checks are informational. You can still open the editor.':
+      'Kết quả chỉ để tham khảo. Bạn vẫn có thể mở trình soạn thảo.',
+  'Operating system': 'Hệ điều hành',
+  'Processor': 'Bộ xử lý',
+  'Memory available': 'RAM còn trống',
+  'Free storage': 'Ổ đĩa còn trống',
+  'Graphics': 'Đồ họa',
+  'Virtualization': 'Ảo hóa',
+  'Hypervisor detected': 'Đã phát hiện trình ảo hóa',
+  'Enabled': 'Đã bật',
+  'Check firmware settings': 'Kiểm tra cài đặt ảo hóa trong BIOS/UEFI',
+  'Offline': 'Ngoại tuyến',
+  'Found': 'Đã tìm thấy',
+  'Missing from PATH': 'Không tìm thấy trong PATH',
+  'Prepare a macOS VM': 'Chuẩn bị máy ảo macOS',
+  'Connect your macOS VM': 'Kết nối máy ảo macOS',
+  'Reims downloads Recovery from Apple, creates a VM with 8 GB of RAM and sets up a local SSH port. Finish installation in the VM.':
+      'Reims tải bộ phục hồi từ Apple, tạo máy ảo với 8 GB RAM và cấu hình cổng SSH cục bộ. Bạn hoàn tất cài đặt trong máy ảo.',
+  'VM name': 'Tên máy ảo',
+  'Up to 40 letters, numbers, hyphens or underscores.':
+      'Tối đa 40 ký tự gồm chữ không dấu, số, gạch ngang hoặc gạch dưới.',
+  'macOS version': 'Phiên bản macOS',
+  'Virtual disk': 'Ổ đĩa ảo',
+  'Create VM and start': 'Tạo và khởi động máy ảo',
+  'Use an existing VM': 'Dùng máy ảo có sẵn',
+  'Set up another VM': 'Thiết lập máy ảo khác',
+  'Opening macOS Recovery…': 'Đang mở trình phục hồi macOS…',
+  'Preparing Recovery and creating the VM. Keep PomeCode open…':
+      'Đang chuẩn bị bộ phục hồi và tạo máy ảo. Vui lòng giữ PomeCode mở…',
+  'Choose a valid VM name.':
+      'Hãy chọn tên máy ảo hợp lệ, bắt đầu bằng chữ không dấu hoặc số và tránh tên dành riêng của Windows.',
+  'Invalid VM setup request.': 'Cấu hình máy ảo không hợp lệ.',
+  'This VM already exists. Choose another name or connect the existing VM.':
+      'Máy ảo này đã tồn tại. Hãy chọn tên khác hoặc kết nối máy ảo có sẵn.',
+  'No free local SSH port was found.': 'Không tìm thấy cổng SSH cục bộ còn trống.',
+  'Install or update Reims and make sure reims-ctl is on PATH.':
+      'Hãy cài đặt hoặc cập nhật Reims và thêm reims-ctl vào PATH.',
+  'Reims could not create the VM. Check the network, free space and Reims installation before retrying.':
+      'Reims không tạo được máy ảo. Kiểm tra mạng, dung lượng trống và bản cài Reims rồi thử lại.',
+  'Could not confirm VM creation. Check Reims before retrying.':
+      'Chưa xác nhận được việc tạo máy ảo. Kiểm tra Reims trước khi thử lại.',
+  'VM created. Use Open macOS Console to retry startup.':
+      'Đã tạo máy ảo. Chọn Mở console macOS để thử khởi động lại.',
+  'The new VM was not found. Check Reims and refresh.':
+      'Không tìm thấy máy ảo vừa tạo. Kiểm tra Reims và tải lại danh sách.',
+  'Finish installing macOS': 'Hoàn tất cài đặt macOS',
+  '1. In Recovery, install macOS on the new virtual disk. If it is blank, use Disk Utility to format only that new disk as APFS.':
+      '1. Trong Recovery, cài macOS lên ổ đĩa ảo mới. Nếu ổ chưa được định dạng, dùng Disk Utility để định dạng APFS riêng cho ổ mới này.',
+  '2. Create your first administrator and password in macOS. Remember the short account name.':
+      '2. Tạo tài khoản quản trị đầu tiên và đặt mật khẩu trong macOS. Ghi nhớ tên tài khoản ngắn.',
+  '3. In System Settings → General → Sharing, enable Remote Login for this account.':
+      '3. Vào System Settings → General → Sharing và bật Remote Login cho tài khoản này.',
+  '4. Enter the short name below and choose Pair SSH. After signing in, eject the installer for the next startup.':
+      '4. Nhập tên ngắn bên dưới và chọn Ghép nối SSH. Sau khi đăng nhập, tháo bộ cài cho lần khởi động tiếp theo.',
+  'Eject installer': 'Tháo bộ cài',
+  'Installer ejected for the next startup.': 'Đã tháo bộ cài cho lần khởi động tiếp theo.',
+  'Could not eject the installer. Try again in Reims.':
+      'Không tháo được bộ cài. Hãy thử lại trong Reims.',
+  'Keep your existing macOS account and connection settings.':
+      'Bạn có thể giữ nguyên tài khoản macOS và cấu hình kết nối hiện tại.',
+  'Refresh VMs': 'Tải lại danh sách',
+  'macOS username': 'Tên tài khoản macOS',
+  'macOS password': 'Mật khẩu macOS',
+  'Check & save': 'Kiểm tra và lưu',
+  'Pair SSH': 'Ghép nối SSH',
+  'Pair & save': 'Ghép nối và lưu',
+  'No VMs found. Create one in Reims, then refresh.':
+      'Chưa có máy ảo. Hãy tạo máy ảo trong Reims rồi tải lại danh sách.',
+  'Cannot load Reims VMs. Check reims-ctl and connection settings.': 'Không tải được danh sách máy ảo. Hãy kiểm tra reims-ctl và cấu hình kết nối.',
+  'Enter a non-root macOS username and port from 1 to 65535.':
+      'Nhập tên tài khoản macOS khác root và cổng từ 1 đến 65535.',
+  'Connected and saved. The macOS desktop is ready.':
+      'Đã kết nối và lưu. macOS đã sẵn sàng.',
+  'SSH saved. Open the console and sign in with the same account.':
+      'Đã lưu kết nối SSH. Mở console và đăng nhập bằng cùng tài khoản.',
+  'Forget local key?': 'Xóa khóa trên máy này?',
+  'This deletes the private key from Windows. The public key remains on the VM.':
+      'Khóa riêng sẽ bị xóa khỏi Windows. Khóa công khai vẫn còn trong máy ảo.',
+  'Forget key': 'Xóa khóa',
+  'Local key removed.': 'Đã xóa khóa trên máy này.',
+  'Open the console, sign in to macOS and refresh the VM list.':
+      'Mở console, đăng nhập macOS rồi tải lại danh sách máy ảo.',
+  'Enable Remote Login in macOS. Check an existing key or pair using your password.': 'Bật Remote Login trong macOS. Kiểm tra khóa có sẵn hoặc dùng mật khẩu để ghép nối.',
+  'Verify the macOS host': 'Xác minh máy ảo macOS',
+  'Compare this fingerprint with the result in macOS Terminal.': 'Đối chiếu dấu vân tay này với kết quả chạy lệnh sau trong Terminal của macOS.',
+  'The fingerprints match.': 'Hai dấu vân tay trùng khớp.',
+  'Adds a public key to this account. Windows Credential Manager stores the private key. Your password is not saved.': 'PomeCode thêm khóa công khai vào tài khoản và lưu khóa riêng trong Windows Credential Manager. Mật khẩu sẽ không được lưu.',
+  'Paired with PomeCode. Editing connection details switches to OpenSSH.': 'Đã ghép nối với PomeCode. Thay đổi cấu hình kết nối sẽ chuyển sang OpenSSH.',
+  'The SSH host key has changed. Verify the VM before pairing again.': 'Khóa máy chủ SSH đã thay đổi. Hãy xác minh máy ảo trước khi ghép nối lại.',
+  'The paired key is unavailable. Pair this VM again.':
+      'Không tìm thấy khóa đã lưu. Hãy ghép nối lại máy ảo này.',
+  'Cannot access Windows Credential Manager.':
+      'Không truy cập được Windows Credential Manager.',
+  'Cannot reach SSH. Check the port and enable Remote Login in macOS.':
+      'Không kết nối được SSH. Kiểm tra cổng và bật Remote Login trong macOS.',
+  'SSH authentication failed. Check the account or pair again.':
+      'Xác thực SSH thất bại. Kiểm tra tài khoản hoặc ghép nối lại.',
+  'Start the selected VM and try again.':
+      'Hãy khởi động máy ảo đã chọn rồi thử lại.',
+  'The selected VM does not own this SSH port.':
+      'Cổng SSH này không thuộc máy ảo đã chọn.',
+  'OpenSSH could not connect. Check Remote Login or pair with SSH.':
+      'OpenSSH không kết nối được. Kiểm tra Remote Login hoặc ghép nối SSH.',
+  'Could not add the public key to the macOS account.':
+      'Không thể thêm khóa công khai vào tài khoản macOS.',
+  'Could not save setup progress.': 'Không thể lưu tiến trình thiết lập.',
+  'Skip for now': 'Bỏ qua lúc này',
+  'Open PomeCode': 'Mở PomeCode',
   'Connected': 'Đã kết nối',
   'Enter full screen': 'Toàn màn hình',
   'Exit full screen': 'Thoát toàn màn hình',
